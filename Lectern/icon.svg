@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!--
+    Lectern app icon, option 2: a script page whose lines scroll into the lens.
+    Graphite #23272f, vermilion #e4532b, page tint #dfe3ea, on a near-white tile.
+  -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#f2f3f6"/>
+    </linearGradient>
+    <filter id="shadow" x="40" y="40" width="944" height="964" filterUnits="userSpaceOnUse">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+      <feOffset dy="12"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.26"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <!-- macOS icon grid: 824 unit tile on a 1024 canvas, continuous corner -->
+    <path id="squircle" d="M 383.4 100 L 640.6 100 C 722.2 100 763 100 806.9 113.9 C 854.9 131.3 892.7 169.1 910.1 217.1 C 924 261 924 301.8 924 383.4 L 924 640.6 C 924 722.2 924 763 910.1 806.9 C 892.7 854.9 854.9 892.7 806.9 910.1 C 763 924 722.2 924 640.6 924 L 383.4 924 C 301.8 924 261 924 217.1 910.1 C 169.1 892.7 131.3 854.9 113.9 806.9 C 100 763 100 722.2 100 640.6 L 100 383.4 C 100 301.8 100 261 113.9 217.1 C 131.3 169.1 169.1 131.3 217.1 113.9 C 261 100 301.8 100 383.4 100 Z"/>
+
+    <!-- Three script lines that run right, then wind clockwise around the lens centre (596, 610) -->
+    <path id="flow" d="M 306 434 H 596 A 176 176 0 1 1 425.6 566
+                       M 306 478 H 596 A 132 132 0 1 1 471.5 566
+                       M 306 522 H 596 A 88 88 0 1 1 519.8 566"/>
+    <clipPath id="lens"><circle cx="596" cy="610" r="206"/></clipPath>
+  </defs>
+
+  <use href="#squircle" fill="url(#tile)" filter="url(#shadow)"/>
+  <use href="#squircle" fill="none" stroke="#0b1530" stroke-opacity="0.10" stroke-width="2"/>
+
+  <g transform="translate(512 512) scale(0.9) translate(-540 -535)">
+    <!-- Page with a turned corner -->
+    <path d="M 286 226 H 560 L 630 296 V 710 A 36 36 0 0 1 594 746 H 286 A 36 36 0 0 1 250 710 V 262 A 36 36 0 0 1 286 226 Z" fill="#dfe3ea"/>
+    <path d="M 560 226 V 272 A 24 24 0 0 0 584 296 H 630 Z" fill="#b9bfca"/>
+
+    <!-- Clear ring around the lens, with a fine tick bezel -->
+    <circle cx="596" cy="610" r="234" fill="#ffffff"/>
+    <circle cx="596" cy="610" r="220" fill="none" stroke="#23272f" stroke-width="10" stroke-dasharray="4 15.199"/>
+
+    <!-- Script lines, dark on the page -->
+    <g fill="none" stroke="#23272f" stroke-width="14" stroke-linecap="round">
+      <path d="M 306 302 H 520"/>
+      <path d="M 306 346 H 574"/>
+      <path d="M 306 390 H 486"/>
+      <use href="#flow"/>
+    </g>
+
+    <!-- Lens: the same lines continue, light on dark -->
+    <circle cx="596" cy="610" r="206" fill="#23272f"/>
+    <g clip-path="url(#lens)">
+      <use href="#flow" fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+    </g>
+    <circle cx="596" cy="610" r="195" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="2.5"/>
+    <circle cx="596" cy="610" r="56" fill="#e4532b"/>
+    <circle cx="615" cy="591" r="11" fill="#ffffff" fill-opacity="0.85"/>
+  </g>
+</svg>

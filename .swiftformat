@@ -1,0 +1,23 @@
+# Format rules for Lectern. scripts/check.sh lints against
+# scripts/baselines/swiftformat.txt, so only new findings fail. Nothing is
+# reformatted in bulk.
+--swift-version 5
+--indent 4
+--ranges no-space
+--pattern-let inline
+--trim-whitespace nonblank-lines
+
+# Code taken from elsewhere is left as it came.
+--exclude Vendor,build,Lectern/SherpaOnnx.swift,Lectern/Recording/Gaze,Tests/GazeFilterTests,Tests/GazeNativeTests,Tests/GazeSpike
+
+# Matters of taste where the code has settled the other way, or rewrites that
+# are better made by hand.
+--disable andOperator
+--disable docComments
+--disable nestedIf
+--disable numberFormatting
+--disable redundantSelf
+--disable repeatedGuard
+--disable trailingCommas
+--disable unusedArguments
+--disable wrapMultilineStatementBraces

@@ -1,0 +1,3 @@
+# A test may crash on a value it expects to be there.
+disabled_rules:
+  - force_unwrapping

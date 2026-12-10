@@ -1,0 +1,29 @@
+.DS_Store
+*.xcuserstate
+*.xcuserdata/
+xcuserdata/
+DerivedData/
+.build/
+build/
+ref/
+reports/
+*.log
+*.tmp
+*.swp
+*.xcarchive
+*.dmg
+*.zip
+*.tar.gz
+
+# Your own name caption: see PersonalExample/
+Lectern/Personal/*.local.swift
+Personal.local.xcconfig
+
+# Downloaded or built locally, never committed: scripts/fetch-vendor.sh fetches
+# the speech model and the sherpa-onnx libraries, scripts/build-opencv.sh builds OpenCV
+Vendor/
+
+# Eye contact: model weights never belong here
+*.mlmodelc/
+*.mlpackage/
+landmarks.head.json

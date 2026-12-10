@@ -1,0 +1,19 @@
+Eye contact in Lectern uses code from Locked Gaze.
+
+Source: https://github.com/albond/locked-gaze
+Commit: 274f4e4744fc30005f471c44f626dbcc4ccdc5aa
+Licence: MIT, Copyright (c) 2026 albond (LockedGaze-LICENSE.txt)
+
+Copied with a header comment only:
+  Native/LGFramePipeline.mm, Native/include/LGFramePipeline.h, Tests/NativeTests/main.swift
+Adapted:
+  Sources/Core/ModelStore.swift, Sources/Core/LandmarkHead.swift,
+  Sources/Core/GazeError.swift, scripts/build-opencv.sh
+
+OpenCV 4.12.0 is linked statically (Apache 2.0, OpenCV-LICENSE.txt), including
+Carotene (Carotene-NOTICES.txt).
+
+No model weights are included or redistributed. The MIT licence above covers
+the code only, not the models. For eye contact Lectern needs Locked Gaze
+installed at /Applications/Locked Gaze.app. It reads the models from there, in
+place, and never copies them.

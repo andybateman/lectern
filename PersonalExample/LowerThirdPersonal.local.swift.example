@@ -1,0 +1,46 @@
+//
+//  ex.swift
+//  Lectern
+//
+//  Your own name caption: the name and role it starts with, and a theme of
+//  your own. Copy this file to Lectern/Personal/LowerThirdPersonal.local.swift
+//  and copy Personal.local.xcconfig.example to Personal.local.xcconfig in the
+//  top folder of the project. Git ignores both. A build that finds them uses
+//  them in place of Lectern/Personal/LowerThirdPersonal.swift.
+//
+//  Fonts are named by PostScript name and are never copied into the app: a
+//  font that is not installed falls back to the next name, then to the system
+//  font.
+//
+
+#if LECTERN_PERSONAL_CAPTION
+
+    import Foundation
+
+    nonisolated extension LowerThirdTheme {
+        /// A navy panel with a coral bar. Change the colours and fonts, or delete
+        /// the theme and leave the list empty to use the built-in ones.
+        static let myTheme = LowerThirdTheme(
+            id: "myTheme",
+            displayName: "My Theme",
+            panel: LowerThirdColour(hex: 0x1F2937, alpha: 0.92),
+            accent: LowerThirdColour(hex: 0xE4572E),
+            nameColour: LowerThirdColour(hex: 0xFFFFFF),
+            roleColour: LowerThirdColour(hex: 0xE5E7EB),
+            nameFontNames: ["Inter-Black"],
+            nameFallbackFontNames: [],
+            nameFontLabel: "Inter Black",
+            roleFontNames: ["Inter-Medium"]
+        )
+
+        /// Shown in Settings > Export ahead of the built-in themes.
+        static let personalThemes: [LowerThirdTheme] = [myTheme]
+    }
+
+    nonisolated enum LowerThirdPersonal {
+        static let name = "Your Name"
+        static let role = "Your role, your team"
+        static let themeID = LowerThirdTheme.myTheme.id
+    }
+
+#endif

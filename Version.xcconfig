@@ -1,0 +1,8 @@
+// The build number, set here and nowhere else. Change this line to bump a
+// build: the version follows it, so build 14 is version 0.14 (pre-release).
+CURRENT_PROJECT_VERSION = 34
+MARKETING_VERSION = 0.$(CURRENT_PROJECT_VERSION)
+
+// Your own name caption, if you have set one up (see PersonalExample/). The
+// file is not tracked, so a build without it simply goes without.
+#include? "Personal.local.xcconfig"

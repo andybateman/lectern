@@ -1,0 +1,5 @@
+// Switches on Lectern/Personal/LowerThirdPersonal.local.swift. Copy this file
+// to Personal.local.xcconfig in the top folder of the project (beside
+// Version.xcconfig); Git ignores the copy. Without it a build uses
+// Lectern/Personal/LowerThirdPersonal.swift.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) LECTERN_PERSONAL_CAPTION
