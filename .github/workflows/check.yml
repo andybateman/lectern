@@ -208,3 +208,16 @@ jobs:
           lipo -archs "$app/Contents/MacOS/Lectern"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"
           codesign --verify --deep --verbose=2 "$app"
+          echo "== Contents/Resources"
+          ls -la "$app/Contents/Resources"
+          echo "== licence and notice files anywhere in the app"
+          find "$app/Contents" \( -iname '*licen*' -o -iname '*notice*' -o -iname '*OFL*' -o -iname 'COPYING*' \) | sed "s|$app/||"
+          mkdir -p "$RUNNER_TEMP/inspect"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/inspect/Lectern-ci-build.zip"
+
+      - name: Keep the app for inspection
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lectern-ci-build
+          path: ${{ runner.temp }}/inspect/Lectern-ci-build.zip
+          retention-days: 2
