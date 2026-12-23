@@ -1,0 +1,177 @@
+# Checks every push to main and every pull request. It builds and tests on
+# GitHub's Apple silicon runners so that nothing heavy has to run on a Mac you
+# are working on.
+#
+# Safe for pull requests from forks: it runs on `pull_request` (never
+# `pull_request_target`), uses no secrets, and the token can only read the
+# repository.
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Xcode the baselines in scripts/baselines/ were recorded with. A runner
+  # image without it fails the "Select Xcode" step, which says so.
+  XCODE_APP: /Applications/Xcode_27.2.app
+  # The SwiftLint the baselines were recorded with, and the SHA-256 of
+  # portable_swiftlint.zip in its GitHub release.
+  SWIFTLINT_VERSION: "0.65.1"
+  SWIFTLINT_SHA256: c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0
+
+jobs:
+  # The speech model, the sherpa-onnx libraries and OpenCV, fetched or built
+  # once and cached for the two jobs below. fetch-vendor.sh checks the
+  # SHA-256 of every file, so a bad cache or download stops here.
+  dependencies:
+    name: Vendor files and OpenCV
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the vendor files
+        id: vendor
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            Vendor
+            !Vendor/OpenCV
+          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-vendor.sh') }}
+
+      - name: Fetch the vendor files
+        run: scripts/fetch-vendor.sh
+
+      - name: Restore OpenCV
+        id: opencv
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor/OpenCV
+          key: opencv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-opencv.sh') }}
+
+      - name: Build OpenCV
+        if: steps.opencv.outputs.cache-hit != 'true'
+        run: scripts/build-opencv.sh
+
+  # lint, format, a clean Debug build with its warnings counted, the analyser
+  # and both sets of tests, against the baselines in scripts/baselines/.
+  check:
+    name: scripts/check.sh
+    needs: dependencies
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          [[ -d "$XCODE_APP" ]] || { echo "::error::$XCODE_APP is not on this runner image"; ls -d /Applications/Xcode*; exit 1; }
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Restore the vendor files
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            Vendor
+            !Vendor/OpenCV
+          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-vendor.sh') }}
+          fail-on-cache-miss: true
+
+      - name: Restore OpenCV
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor/OpenCV
+          key: opencv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-opencv.sh') }}
+          fail-on-cache-miss: true
+
+      - name: Install SwiftLint ${{ env.SWIFTLINT_VERSION }}
+        run: |
+          set -euo pipefail
+          url="https://github.com/realm/SwiftLint/releases/download/${SWIFTLINT_VERSION}/portable_swiftlint.zip"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/portable_swiftlint.zip"
+          echo "${SWIFTLINT_SHA256}  $RUNNER_TEMP/portable_swiftlint.zip" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          unzip -q -o "$RUNNER_TEMP/portable_swiftlint.zip" -d "$RUNNER_TEMP/bin"
+          chmod +x "$RUNNER_TEMP/bin/swiftlint"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Tool versions
+        run: |
+          swiftlint version
+          swiftformat --version
+          cmake --version | head -1
+
+      - name: Check
+        run: scripts/check.sh
+
+  # A Release build for Apple silicon, as the README describes, with none of the
+  # personal name caption files. The app is only built, not kept.
+  build:
+    name: Release build
+    needs: dependencies
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          [[ -d "$XCODE_APP" ]] || { echo "::error::$XCODE_APP is not on this runner image"; ls -d /Applications/Xcode*; exit 1; }
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Restore the vendor files
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            Vendor
+            !Vendor/OpenCV
+          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-vendor.sh') }}
+          fail-on-cache-miss: true
+
+      - name: Restore OpenCV
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor/OpenCV
+          key: opencv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-opencv.sh') }}
+          fail-on-cache-miss: true
+
+      - name: Make sure no personal files are present
+        run: |
+          shopt -s nullglob
+          found=(Personal.local.xcconfig Lectern/Personal/*.local.swift)
+          if ((${#found[@]})); then echo "::error::personal files present: ${found[*]}"; exit 1; fi
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -project Lectern.xcodeproj -scheme Lectern -configuration Release \
+            -destination 'platform=macOS,arch=arm64' ARCHS=arm64 \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" build
+
+      - name: Inspect the app
+        run: |
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release/Lectern.app"
+          test -d "$app"
+          lipo -archs "$app/Contents/MacOS/Lectern"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"
+          codesign --verify --deep --verbose=2 "$app"

@@ -1,0 +1,139 @@
+# Builds the neutral app on GitHub and publishes it as an UNSIGNED workflow
+# artifact, with a SHA-256 checksum and a GitHub build provenance attestation.
+# It signs nothing, notarises nothing and does not make a release: no signing
+# secret is stored on GitHub. Signing, notarising and the draft release are
+# done on the maintainer's Mac by scripts/sign-release.sh, which first checks
+# the attestation made here.
+#
+# Run it by hand from main (Actions > Release build > Run workflow, branch
+# main) or push a version tag such as v0.44 (the tagged commit must be on
+# main). It builds exactly the commit the run is on, so the attestation's
+# source digest is the commit that was built. Nothing here reads a secret.
+name: Release build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  XCODE_APP: /Applications/Xcode_27.2.app
+
+jobs:
+  build:
+    name: Build the unsigned app
+    runs-on: xcode-27
+    timeout-minutes: 120
+    permissions:
+      contents: read      # check out the code
+      id-token: write     # the attestation is signed with this run's identity
+      attestations: write # store the attestation
+    steps:
+      - name: Only main or a version tag
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          case "$REF" in
+            refs/heads/main|refs/tags/v*) ;;
+            *) echo "::error::run this from main or a v* tag, not $REF"; exit 1 ;;
+          esac
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Make sure the commit is on main
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          [[ "$(git rev-parse HEAD)" == "$SHA" ]] || { echo "::error::checked out the wrong commit"; exit 1; }
+          git merge-base --is-ancestor "$SHA" origin/main \
+            || { echo "::error::$SHA is not on main, so it will not be built"; exit 1; }
+
+      - name: Make sure no personal files are present
+        run: |
+          shopt -s nullglob
+          found=(Personal.local.xcconfig Lectern/Personal/*.local.swift)
+          if ((${#found[@]})); then echo "::error::personal files present: ${found[*]}"; exit 1; fi
+
+      - name: Select Xcode
+        run: |
+          [[ -d "$XCODE_APP" ]] || { echo "::error::$XCODE_APP is not on this runner image"; ls -d /Applications/Xcode*; exit 1; }
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Restore the vendor files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            Vendor
+            !Vendor/OpenCV
+          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-vendor.sh') }}
+
+      - name: Fetch the vendor files
+        run: scripts/fetch-vendor.sh
+
+      - name: Restore OpenCV
+        id: opencv
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor/OpenCV
+          key: opencv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-opencv.sh') }}
+
+      - name: Build OpenCV
+        if: steps.opencv.outputs.cache-hit != 'true'
+        run: scripts/build-opencv.sh
+
+      - name: Build (Release, Apple silicon, no signing identity)
+        run: |
+          set -o pipefail
+          xcodebuild -project Lectern.xcodeproj -scheme Lectern -configuration Release \
+            -destination 'platform=macOS,arch=arm64' ARCHS=arm64 \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" build
+
+      - name: Package and checksum
+        id: pack
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release/Lectern.app"
+          test -d "$app"
+          [[ "$(lipo -archs "$app/Contents/MacOS/Lectern")" == "arm64" ]] || { echo "::error::the app is not arm64 only"; exit 1; }
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          name="Lectern-${version}-unsigned-${SHA:0:12}.zip"
+          mkdir -p "$RUNNER_TEMP/out"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/out/$name"
+          (cd "$RUNNER_TEMP/out" && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
+          {
+            echo "name=$name"
+            echo "version=$version"
+            echo "path=$RUNNER_TEMP/out/$name"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Attest the build
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.pack.outputs.path }}
+
+      - name: Upload the unsigned app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lectern-unsigned-${{ github.sha }}
+          path: |
+            ${{ steps.pack.outputs.path }}
+            ${{ steps.pack.outputs.path }}.sha256
+          if-no-files-found: error
+          retention-days: 30
