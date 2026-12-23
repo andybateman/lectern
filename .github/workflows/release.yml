@@ -64,8 +64,10 @@ jobs:
 
       - name: Make sure no personal files are present
         run: |
-          shopt -s nullglob
-          found=(Personal.local.xcconfig Lectern/Personal/*.local.swift)
+          found=()
+          for f in Personal.local.xcconfig Lectern/Personal/*.local.swift; do
+            if [[ -e "$f" ]]; then found+=("$f"); fi
+          done
           if ((${#found[@]})); then echo "::error::personal files present: ${found[*]}"; exit 1; fi
 
       - name: Select Xcode
