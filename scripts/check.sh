@@ -104,7 +104,26 @@ if xcode dd-build build; then
   grep -E '^(/[^:]+:[0-9]+:[0-9]+: warning:|(ld: )?warning:)' "$WORK/build.log" | relative \
     | grep -v '^Vendor/' | LC_ALL=C sort -u \
     | sed -E 's/^([^:]+):[0-9]+:[0-9]+: warning:/\1:/' > "$WORK/warnings.found"
-  ratchet warning "$WORK/warnings.found" "$BASELINES/warnings.txt"
+  if ((UPDATE)); then
+    ratchet warning "$WORK/warnings.found" "$BASELINES/warnings.txt"
+  else
+    # Xcode 27 ends a warning with its diagnostic group, such as
+    # " [#DeprecatedDeclaration]", and Xcode 26 does not, so the same warning
+    # would not match its baseline line as text. The tag is taken off both sides
+    # to compare; warnings.txt is left as recorded. Xcode 26 also reports two
+    # Sendable warnings in CameraOnlyMovieWriter.swift that Xcode 27 does not:
+    # they are in warnings.xcode26.txt, accepted only when Xcode's major version
+    # is 26. Any other new warning still fails.
+    strip_tag() { sed -E 's/ \[#[A-Za-z0-9_-]+\]$//'; }
+    xcode_major="$(xcodebuild -version | sed -nE 's/^Xcode ([0-9]+).*/\1/p' | head -1)"
+    cp "$BASELINES/warnings.txt" "$WORK/warnings.accepted"
+    if [[ "$xcode_major" == 26 ]]; then cat "$BASELINES/warnings.xcode26.txt" >> "$WORK/warnings.accepted"; fi
+    strip_tag < "$WORK/warnings.accepted" \
+      | awk -F'\t' '{ n[$2] += $1 } END { for (k in n) printf "%d\t%s\n", n[k], k }' \
+      | LC_ALL=C sort > "$WORK/warnings.baseline.cmp"
+    strip_tag < "$WORK/warnings.found" > "$WORK/warnings.found.cmp"
+    ratchet warning "$WORK/warnings.found.cmp" "$WORK/warnings.baseline.cmp"
+  fi
 else
   grep -E 'error:' "$WORK/build.log" | relative | LC_ALL=C sort -u | head -20
   fail "build"

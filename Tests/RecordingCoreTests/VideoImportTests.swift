@@ -513,8 +513,11 @@ func testImportTurnsAPhonePictureUpright() async throws {
             "\(item.name): the converted picture is tagged Rec. 709"
         )
 
-        // The same picture as the original shows, at the same places.
-        for point in [(0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8), (0.5, 0.1), (0.5, 0.9)] {
+        // The same picture as the original shows, at the same places. The two
+        // colours meet at x = 0.5, so a pixel there is a blend that a turn moves
+        // by one column: the two middle points are 16 pixels (at 1280 wide) to
+        // either side of the join instead.
+        for point in [(0.2, 0.2), (0.8, 0.2), (0.2, 0.8), (0.8, 0.8), (0.4875, 0.1), (0.5125, 0.9)] {
             let before = try await shownPixel(of: source, atX: point.0, y: point.1)
             let after = try await shownPixel(of: recordingURL, atX: point.0, y: point.1)
             try expect(isClose(before, after), "\(item.name): the picture matches at \(point): \(before) and \(after)")
