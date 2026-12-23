@@ -20,9 +20,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The Xcode the baselines in scripts/baselines/ were recorded with. A runner
-  # image without it fails the "Select Xcode" step, which says so.
-  XCODE_APP: /Applications/Xcode_27.2.app
+  # A free Apple silicon runner image and the Xcode on it. The baselines in
+  # scripts/baselines/ were recorded with Xcode 27.2, so warning counts may differ
+  # here. A runner image without this Xcode fails the "Select Xcode" step.
+  XCODE_APP: /Applications/Xcode_26.6.app
   # The SwiftLint the baselines were recorded with, and the SHA-256 of
   # portable_swiftlint.zip in its GitHub release.
   SWIFTLINT_VERSION: "0.65.1"
@@ -34,7 +35,7 @@ jobs:
   # SHA-256 of every file, so a bad cache or download stops here.
   dependencies:
     name: Vendor files and OpenCV
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - name: Check out
@@ -70,7 +71,7 @@ jobs:
   check:
     name: scripts/check.sh
     needs: dependencies
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - name: Check out
@@ -125,7 +126,7 @@ jobs:
   build:
     name: Release build
     needs: dependencies
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - name: Check out

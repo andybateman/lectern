@@ -25,12 +25,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  XCODE_APP: /Applications/Xcode_27.2.app
+  XCODE_APP: /Applications/Xcode_26.6.app
 
 jobs:
   build:
     name: Build the unsigned app
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 120
     permissions:
       contents: read      # check out the code
