@@ -160,8 +160,8 @@ nonisolated enum BlackBarDetector {
         // so that older and newer Swift compilers both type-check it quickly.
         let total = Double(count)
         return (0..<count).map { (index: Int) -> Double in
-            let scaled: Double = 0.92 * (Double(index) + 0.5)
-            let fraction: Double = 0.04 + scaled / total
+            let scaled = 0.92 * (Double(index) + 0.5)
+            let fraction = 0.04 + scaled / total
             return duration * fraction
         }
     }
