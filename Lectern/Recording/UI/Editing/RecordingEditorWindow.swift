@@ -46,10 +46,13 @@ final class RecordingReview: ObservableObject {
     ///   - initialDecision: The edit to start from, such as the saved one. Nil
     ///     for the whole take.
     ///   - initialSettings: Export choices to start from; by default the ones last used.
+    ///   - afterRecordStop: Review is opening because a Record has just stopped, so the coaching
+    ///     summary is due (when its setting is on and a card can be made).
     func show(
         capturedOutput: CapturedRecordingOutput,
         initialDecision: RecordingEditDecision? = nil,
         initialSettings: RecordingExportSettings? = nil,
+        afterRecordStop: Bool = false,
         in window: NSWindow? = nil,
         onDelete: @escaping () -> Void,
         onExport: @escaping (RecordingEditDecision, RecordingExportSettings) -> Void,
@@ -66,8 +69,10 @@ final class RecordingReview: ObservableObject {
         }
 
         self.onClose = onClose
+        let session = RecordingEditSession(capturedOutput: capturedOutput, initialDecision: initialDecision)
+        session.coaching.configure(settings: CoachingProminenceStore().settings, afterRecordStop: afterRecordStop)
         active = Active(
-            session: RecordingEditSession(capturedOutput: capturedOutput, initialDecision: initialDecision),
+            session: session,
             initialSettings: initialSettings ?? RecordingExportPreferences().settings,
             onDelete: { [weak self] in
                 self?.hide()
@@ -109,6 +114,7 @@ final class RecordingReview: ObservableObject {
             session.endInteraction()
             session.pause()
             session.stopListening()
+            session.coaching.stop()
         }
         active = nil
         if Self.current === self { Self.current = nil }
@@ -215,6 +221,8 @@ struct RecordingEditorView: View {
     @ObservedObject private var interfaceLanguage = InterfaceLanguageSettings.shared
     @ObservedObject var session: RecordingEditSession
     @ObservedObject var controller: RecordingController
+    /// The coaching card's measuring and what is shown of it, shared by the strip, the summary and the section.
+    @ObservedObject private var coaching: ReviewCoaching
 
     /// Back to the script.
     let onBack: () -> Void
@@ -223,11 +231,15 @@ struct RecordingEditorView: View {
     let onExport: (RecordingEditDecision, RecordingExportSettings) -> Void
     let onExportCameraOnly: (CapturedRecordingOutput, RecordingExportSettings) -> Void
 
-    @State private var timelineHeight: CGFloat = 260
+    @State private var timelineHeight: CGFloat = 332
     @State private var timelineResizeStartHeight: CGFloat?
     @State private var exportSettings: RecordingExportSettings
+    /// Why the export was not started, when a clip in the edit cannot be played.
+    @State private var clipProblem: String?
+    /// What the delete confirmation says, nil while it is not showing.
+    @State private var deleteMessage: String?
 
-    private let minimumTimelineHeight: CGFloat = 226
+    private let minimumTimelineHeight: CGFloat = 298
     private let maximumTimelineHeight: CGFloat = 380
 
     init(
@@ -241,6 +253,7 @@ struct RecordingEditorView: View {
         onExportCameraOnly: @escaping (CapturedRecordingOutput, RecordingExportSettings) -> Void
     ) {
         self.session = session
+        coaching = session.coaching
         self.controller = controller
         self.onBack = onBack
         self.onWindow = onWindow
@@ -263,6 +276,8 @@ struct RecordingEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            ReviewCoachingBand(plan: coaching.plan(for: session), coaching: coaching)
+
             HSplitView {
                 previewPane
                     .frame(minWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
@@ -276,20 +291,33 @@ struct RecordingEditorView: View {
 
             timelineResizeHandle
 
-            RecordingEditorTimeline(session: session)
+            RecordingEditorTimeline(session: session, onLibraryChange: { controller.recordingLibraryDidChange() })
                 .frame(height: timelineHeight)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
         .background(RecordingReviewWindowReader(onWindow: onWindow))
+        .background(ReviewCoachingDriver(session: session, coaching: coaching))
         .onAppear {
             session.setPreviewAspect(exportSettings.aspectRatio)
+            session.previewSettings = exportSettings
         }
         .onChange(of: exportSettings.aspectRatio) { _, shape in
             session.setPreviewAspect(shape)
         }
+        .onChange(of: exportSettings) { _, settings in
+            session.previewSettings = settings
+        }
         .onDisappear {
             session.pause()
+        }
+        .alert(
+            t("A clip cannot be played"),
+            isPresented: Binding(get: { clipProblem != nil }, set: { if !$0 { clipProblem = nil } })
+        ) {
+            Button(t("OK"), role: .cancel) { clipProblem = nil }
+        } message: {
+            Text(clipProblem ?? "")
         }
     }
 
@@ -325,21 +353,54 @@ struct RecordingEditorView: View {
         }
     }
 
+    /// The same words as the take list's confirmation: what is removed, and first
+    /// the takes that use this recording as a clip.
+    private func confirmationOfDelete() -> String {
+        let removes = t("This removes the recording and every export of it in its folder. Copies saved to your export folder are kept. It cannot be undone.")
+        let users = RecordingClipUsage.takesUsing(recordingAt: session.capturedOutput.outputURL)
+        guard let warning = RecordingClipUsage.warning(for: users) else { return removes }
+        return "\(t(warning))\n\n\(removes)"
+    }
+
     private var topRightActions: some View {
         HStack(spacing: 8) {
             Button(role: .destructive) {
                 session.pause()
-                onDelete()
+                deleteMessage = confirmationOfDelete()
             } label: {
                 Label(t("Delete Recording"), systemImage: "trash")
             }
             .controlSize(.small)
             .disabled(controller.isExporting)
             .help(t("Delete recording: removes this take"))
+            .alert(
+                t("Delete this recording?"),
+                isPresented: Binding(get: { deleteMessage != nil }, set: { if !$0 { deleteMessage = nil } })
+            ) {
+                Button(t("Delete"), role: .destructive) {
+                    deleteMessage = nil
+                    onDelete()
+                }
+                Button(t("Cancel"), role: .cancel) { deleteMessage = nil }
+            } message: {
+                Text(deleteMessage ?? "")
+            }
 
             Button {
                 session.pause()
-                onExport(session.exportDecision, confirmedExportSettings())
+                let decision = session.exportDecision
+                let recordingURL = session.capturedOutput.outputURL
+                Task { @MainActor in
+                    // A clip that cannot be played would take an intro or an
+                    // outro out of the video without a word, so say so here,
+                    // with the editor still open to fix it.
+                    let problems = await SequenceClips.problems(in: decision, forRecordingAt: recordingURL)
+                    guard problems.isEmpty else {
+                        clipProblem = SequenceClips.refusal(for: problems)
+                        return
+                    }
+                    onExport(decision, confirmedExportSettings())
+                }
             } label: {
                 Label(t("Export"), systemImage: "square.and.arrow.up")
             }
@@ -363,10 +424,25 @@ struct RecordingEditorView: View {
     }
 
     private var inspector: some View {
+        // Coaching first, under the export buttons, when Review opens on it and a card can be made.
+        let coachingFirst = coaching.plan(for: session).leadsInspector
+        return ScrollViewReader { proxy in
+            inspectorList(coachingFirst: coachingFirst)
+                .onChange(of: coaching.seeAllRequests) {
+                    withAnimation { proxy.scrollTo(RecordingEditorCoachingSection.anchor, anchor: .top) }
+                }
+        }
+    }
+
+    private func inspectorList(coachingFirst: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 topRightActions
                     .frame(maxWidth: .infinity, alignment: .trailing)
+
+                if coachingFirst {
+                    RecordingEditorCoachingSection(session: session, coaching: coaching)
+                }
 
                 currentCutSummary
 
@@ -376,12 +452,23 @@ struct RecordingEditorView: View {
 
                 RecordingEditorFluffSection(session: session)
 
+                if !coachingFirst {
+                    RecordingEditorCoachingSection(session: session, coaching: coaching)
+                }
+
+                RecordingEditorOverlaySection(session: session)
+
+                RecordingEditorCutawaySection(session: session, onLibraryChange: { controller.recordingLibraryDidChange() })
+
+                RecordingEditorClipSection(session: session, onLibraryChange: { controller.recordingLibraryDidChange() })
+
                 RecordingExportOptionsView(
                     settings: $exportSettings,
                     capturedOutput: session.capturedOutput,
                     sourceSize: session.framedSourceSize,
                     openCaptionSettings: RecordingReview.openCaptionSettings,
-                    currentFrameTime: { session.playheadTime }
+                    currentFrameTime: { session.playheadTime },
+                    hasClipsInSequence: !session.edit.clips.isEmpty
                 )
 
                 RecordingEditorFramingSection(session: session)

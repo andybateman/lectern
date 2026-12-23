@@ -76,6 +76,25 @@ nonisolated enum ExportAudioPlan {
         min(target - measured, mostGain)
     }
 
+    /// What each recording in an edit needs to come to `target`, when the take
+    /// and its clips were recorded at different volumes.
+    ///
+    /// The take's gain is applied to the whole at the end, as it is without
+    /// clips, so each clip's is given relative to it: the clip ends at the same
+    /// level either way. A recording that is silent has no gain.
+    ///
+    /// - Parameter measured: Integrated loudness by source number (0 is the
+    ///   take); left out where the recording is silent.
+    /// - Returns: The take's gain, and the gain each source needs beyond it.
+    static func perSourceGains(
+        measured: [Int: Double],
+        target: Double
+    ) -> (take: Double, relative: [Int: Double]) {
+        let gains = measured.mapValues { gain(from: $0, to: target) }
+        let take = gains[0] ?? 0
+        return (take, gains.mapValues { $0 - take })
+    }
+
     /// Noise is only reduced where the one track is the microphone: voice
     /// isolation would strip the sound of whatever the computer was playing.
     /// A screen take records the computer in stereo and the microphone in mono.

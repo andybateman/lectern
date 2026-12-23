@@ -129,6 +129,35 @@ nonisolated struct ExportOverlayLayout: Equatable, Sendable {
         lowerThirdMaxWidth = (maxWidthFraction * width).rounded()
     }
 
+    /// How far in from each edge a logo or image stays, for this shape: the
+    /// margins the captions and the name caption already keep, which on a tall
+    /// frame leave room for the controls a phone draws over it.
+    var safeInsets: SafeInsets {
+        switch shape {
+        case .landscape: return SafeInsets(horizontal: 0.05, top: 0.05, bottom: 0.05)
+        case .square: return SafeInsets(horizontal: 0.06, top: 0.06, bottom: 0.06)
+        case .vertical: return SafeInsets(horizontal: 0.07, top: 0.12, bottom: 0.14)
+        }
+    }
+
+    /// Fractions of the frame's width (sides) and height (top and bottom).
+    struct SafeInsets: Equatable, Sendable {
+        let horizontal: Double
+        let top: Double
+        let bottom: Double
+    }
+
+    /// The part of the frame inside `safeInsets`, in pixels from the bottom left.
+    var safeRect: CGRect {
+        let width = Double(frameSize.width)
+        let height = Double(frameSize.height)
+        let insets = safeInsets
+        let left = (insets.horizontal * width).rounded()
+        let bottom = (insets.bottom * height).rounded()
+        let top = (insets.top * height).rounded()
+        return CGRect(x: left, y: bottom, width: width - 2 * left, height: height - bottom - top)
+    }
+
     /// The tallest a name caption's panel gets: a name and a role of two
     /// lines, with its padding.
     private static func panelMaxHeight(short: Double, nameFontSize: Double, roleFontSize: Double) -> Double {

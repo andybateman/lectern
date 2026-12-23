@@ -673,7 +673,8 @@ struct NotchOverlayView: View {
     @State private var timerWordProgress: Double = 0
     @State private var isPaused: Bool = false
     @State private var isUserScrolling: Bool = false
-    private let scrollTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+    private let scrollTimer = Timer.publish(every: PrompterSteadyPace.tickInterval, on: .main, in: .common).autoconnect()
+    @State private var lastScrollTick: Double?
 
     // Auto next page countdown
     @State private var countdownRemaining: Int = 0
@@ -867,17 +868,20 @@ struct NotchOverlayView: View {
                 cancelCountdown()
             }
         }
-        .onReceive(scrollTimer) { _ in
+        .onReceive(scrollTimer) { now in
+            // By the clock, so that a tick that comes late does not slow the text down.
+            let elapsed = PrompterSteadyPace.elapsed(since: lastScrollTick, now: now.timeIntervalSinceReferenceDate)
+            lastScrollTick = now.timeIntervalSinceReferenceDate
             guard !isDone, !isUserScrolling else { return }
             let speed = NotchSettings.shared.scrollSpeed // words per second
             switch listeningMode {
             case .classic:
                 if !isPaused {
-                    timerWordProgress += speed * 0.05
+                    timerWordProgress += speed * elapsed
                 }
             case .silencePaused:
                 if !isPaused && speechRecognizer.isListening && speechRecognizer.isSpeaking {
-                    timerWordProgress += speed * 0.05
+                    timerWordProgress += speed * elapsed
                 }
             case .wordTracking:
                 break
@@ -944,8 +948,8 @@ struct NotchOverlayView: View {
 
             Group {
                 HStack(alignment: .center, spacing: 8) {
-                    AudioWaveformProgressView(
-                        levels: speechRecognizer.audioLevels,
+                    LiveAudioWaveformProgressView(
+                        speechRecognizer: speechRecognizer,
                         progress: totalCharCount > 0
                             ? Double(effectiveCharCount) / Double(totalCharCount)
                             : 0
@@ -954,7 +958,7 @@ struct NotchOverlayView: View {
                     .clipped()
 
                     if listeningMode == .wordTracking {
-                        Text(speechRecognizer.lastSpokenText.split(separator: " ").suffix(3).joined(separator: " "))
+                        LastSpokenWordsView(speechRecognizer: speechRecognizer, count: 3)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.white.opacity(0.5))
                             .lineLimit(1)
@@ -1248,7 +1252,8 @@ struct FloatingOverlayView: View {
     @State private var timerWordProgress: Double = 0
     @State private var isPaused: Bool = false
     @State private var isUserScrolling: Bool = false
-    private let scrollTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+    private let scrollTimer = Timer.publish(every: PrompterSteadyPace.tickInterval, on: .main, in: .common).autoconnect()
+    @State private var lastScrollTick: Double?
 
     private var listeningMode: ListeningMode {
         NotchSettings.shared.listeningMode
@@ -1382,17 +1387,20 @@ struct FloatingOverlayView: View {
                 cancelCountdown()
             }
         }
-        .onReceive(scrollTimer) { _ in
+        .onReceive(scrollTimer) { now in
+            // By the clock, so that a tick that comes late does not slow the text down.
+            let elapsed = PrompterSteadyPace.elapsed(since: lastScrollTick, now: now.timeIntervalSinceReferenceDate)
+            lastScrollTick = now.timeIntervalSinceReferenceDate
             guard !isDone, !isUserScrolling else { return }
             let speed = NotchSettings.shared.scrollSpeed // words per second
             switch listeningMode {
             case .classic:
                 if !isPaused {
-                    timerWordProgress += speed * 0.05
+                    timerWordProgress += speed * elapsed
                 }
             case .silencePaused:
                 if !isPaused && speechRecognizer.isListening && speechRecognizer.isSpeaking {
-                    timerWordProgress += speed * 0.05
+                    timerWordProgress += speed * elapsed
                 }
             case .wordTracking:
                 break
@@ -1440,8 +1448,8 @@ struct FloatingOverlayView: View {
             .padding(.top, 12)
 
             HStack(alignment: .center, spacing: 8) {
-                AudioWaveformProgressView(
-                    levels: speechRecognizer.audioLevels,
+                LiveAudioWaveformProgressView(
+                    speechRecognizer: speechRecognizer,
                     progress: totalCharCount > 0
                         ? Double(effectiveCharCount) / Double(totalCharCount)
                         : 0
@@ -1449,7 +1457,7 @@ struct FloatingOverlayView: View {
                 .frame(width: 160, height: 24)
 
                 if listeningMode == .wordTracking {
-                    Text(speechRecognizer.lastSpokenText.split(separator: " ").suffix(3).joined(separator: " "))
+                    LastSpokenWordsView(speechRecognizer: speechRecognizer, count: 3)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.white.opacity(0.5))
                         .lineLimit(1)

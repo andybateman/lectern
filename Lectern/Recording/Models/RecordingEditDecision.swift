@@ -224,15 +224,34 @@ nonisolated struct RecordingEditDecision: Codable, Equatable, Sendable {
     /// of the recording. Nil means the order of the recording, and so does an
     /// edit saved before cuts could be moved. See `RecordingEditOrder`.
     var order: [UUID]?
+    /// Pictures shown over the video for a stretch of the take. Empty for an
+    /// edit with none, which is then written exactly as before they existed.
+    var images: [RecordingTimedImage]
+    /// Other takes' pictures shown in place of this one for a stretch. Empty
+    /// for an edit with none, which is then written as before they existed.
+    var cutaways: [RecordingCutaway]
+    /// Other takes played in sequence with this one. Empty for an edit with
+    /// none, which is then written as before they existed.
+    var clips: [RecordingSequenceClip]
 
-    init(cuts: [RecordingEditCut], removals: [RecordingEditRemoval] = [], order: [UUID]? = nil) {
+    init(
+        cuts: [RecordingEditCut],
+        removals: [RecordingEditRemoval] = [],
+        order: [UUID]? = nil,
+        images: [RecordingTimedImage] = [],
+        cutaways: [RecordingCutaway] = [],
+        clips: [RecordingSequenceClip] = []
+    ) {
         self.cuts = cuts
         self.removals = removals
         self.order = order
+        self.images = images
+        self.cutaways = cutaways
+        self.clips = clips
     }
 
     private enum CodingKeys: String, CodingKey {
-        case cuts, removals, order
+        case cuts, removals, order, images, cutaways, clips
     }
 
     init(from decoder: Decoder) throws {
@@ -240,6 +259,9 @@ nonisolated struct RecordingEditDecision: Codable, Equatable, Sendable {
         cuts = try container.decode([RecordingEditCut].self, forKey: .cuts)
         removals = try container.decodeIfPresent([RecordingEditRemoval].self, forKey: .removals) ?? []
         order = try? container.decodeIfPresent([UUID].self, forKey: .order)
+        images = (try? container.decodeIfPresent(LossyList<RecordingTimedImage>.self, forKey: .images))?.items ?? []
+        cutaways = (try? container.decodeIfPresent(LossyList<RecordingCutaway>.self, forKey: .cutaways))?.items ?? []
+        clips = (try? container.decodeIfPresent(LossyList<RecordingSequenceClip>.self, forKey: .clips))?.items ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -247,5 +269,8 @@ nonisolated struct RecordingEditDecision: Codable, Equatable, Sendable {
         try container.encode(cuts, forKey: .cuts)
         try container.encode(removals, forKey: .removals)
         try container.encodeIfPresent(order, forKey: .order)
+        if !images.isEmpty { try container.encode(images, forKey: .images) }
+        if !cutaways.isEmpty { try container.encode(cutaways, forKey: .cutaways) }
+        if !clips.isEmpty { try container.encode(clips, forKey: .clips) }
     }
 }

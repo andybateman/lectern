@@ -2,8 +2,8 @@
 //  ExportSettingsView.swift
 //  Lectern
 //
-//  The Export tab of Settings: where named copies are saved, and the name and
-//  role for the name caption.
+//  The Export tab of Settings: where named copies are saved, the name and
+//  role for the name caption, and the logos.
 //
 
 import AppKit
@@ -27,6 +27,10 @@ struct ExportSettingsView: View {
     }
 
     var body: some View {
+        ScrollView { content }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(t("Folder for named copies"))
@@ -70,6 +74,10 @@ struct ExportSettingsView: View {
             Divider()
 
             nameCaptionSection
+
+            Divider()
+
+            LogosSettingsSection()
 
             Spacer()
         }

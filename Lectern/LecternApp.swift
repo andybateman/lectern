@@ -37,6 +37,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             LecternService.shared.hideMainWindow()
         }
 
+        // Practice reports past their count or age, and the folders of runs a crash left behind.
+        // With no Practice folder this does nothing, and it never makes one.
+        let practiceSettings = PracticeSettingsStore().settings
+        Task.detached(priority: .utility) {
+            PracticeStore().cleanUp(settings: practiceSettings)
+        }
+
         // Set window delegate to intercept close, disable tabs and fullscreen
         DispatchQueue.main.async {
             for window in NSApp.windows where !(window is NSPanel) {

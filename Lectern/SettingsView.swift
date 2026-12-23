@@ -280,7 +280,7 @@ struct NotchPreviewContent: View {
 // MARK: - Settings Tabs
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case appearance, guidance, teleprompter, external, captions, export
+    case appearance, guidance, teleprompter, external, captions, export, practice
 
     var id: String { rawValue }
 
@@ -292,6 +292,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .external:   return "External"
         case .captions:   return "Captions"
         case .export:     return "Export"
+        case .practice: return "Practice"
         }
     }
 
@@ -303,6 +304,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .external:   return "rectangle.on.rectangle"
         case .captions:   return "captions.bubble"
         case .export:     return "square.and.arrow.up"
+        case .practice: return "stopwatch"
         }
     }
 }
@@ -382,6 +384,8 @@ struct SettingsView: View {
                     CaptionSettingsView()
                 case .export:
                     ExportSettingsView()
+                case .practice:
+                    CoachingSettingsView()
                 }
 
                 Divider()

@@ -18,6 +18,12 @@ xcrun swiftc -target arm64-apple-macos14.1 -swift-version 5 \
   "$ROOT/Tests/GazeNativeTests/main.swift" "$WORK/pipeline.o" "${GAZE_LINK_FLAGS[@]}" -o "$WORK/native-tests"
 "$WORK/native-tests"
 
+# Lectern's own: the measure method returns the angles with no decoder, and the export is unchanged.
+xcrun swiftc -target arm64-apple-macos14.1 -swift-version 5 \
+  -import-objc-header "$GAZE/Native/LGFramePipeline.h" \
+  "$ROOT/Tests/GazeMeasureTests/main.swift" "$WORK/pipeline.o" "${GAZE_LINK_FLAGS[@]}" -o "$WORK/measure-tests"
+"$WORK/measure-tests"
+
 xcrun swiftc "${GAZE_SWIFT_FLAGS[@]}" \
   "$GAZE/GazeAvailability.swift" "$GAZE/GazeError.swift" "$GAZE/LandmarkHead.swift" \
   "$GAZE/ModelStore.swift" "$GAZE/GazeFrameFilter.swift" \

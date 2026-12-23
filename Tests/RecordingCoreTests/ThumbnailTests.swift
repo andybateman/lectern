@@ -304,6 +304,53 @@ func testThumbnailOfAChosenFrameInAMovedEdit() async throws {
     try expect(!near(late, early), "The two frames differ")
 }
 
+/// "Use current frame" on an edit with an intro: the picture is found after the
+/// intro, where the export plays that footage.
+func testThumbnailOfAChosenFrameAfterAnIntro() async throws {
+    let video = try await writeLevelMovie()
+    let jpg = RecordingThumbnailExporter.url(forVideoAt: video)
+    defer {
+        try? FileManager.default.removeItem(at: video)
+        try? FileManager.default.removeItem(at: jpg)
+    }
+    // The export plays a 1.5 s intro, then 5 s to 7 s of the take.
+    let source = RecordingClipSource(folder: "Other", file: "other.mov", label: "Other", length: 10)
+    let intro = RecordingSequenceClip(source: source, position: .start, clipEnd: 1.5)
+    let decision = RecordingEditDecision(cuts: [cut(5, 7)], clips: [intro])
+    let flat = decision.flattened()
+    let timeMap = RecordingEditTimeMap(kept: flat.keptPieces(), insertions: flat.clips.insertions)
+    try expect(timeMap.outputTime(forSource: 6) == 2.5, "One second into the take is 2.5 s into the export")
+
+    try? FileManager.default.removeItem(at: jpg)
+    let result = await RecordingThumbnailExporter.writeThumbnail(
+        forVideoAt: video, thumbnail: .sourceTime(6), timeMap: timeMap, lowerThird: nil
+    )
+    try expect(result.url == jpg && result.notes.isEmpty, "Written without a note: \(result)")
+    let level = try greyLevel(ofImageAt: jpg)
+    // 2.5 s is in the third second (level 120); 1 s, where the intro is ignored, would be 70.
+    try expect(abs(level - 120) <= 15, "The frame is from after the intro: \(level)")
+}
+
 func testThumbnailTravelsWithTheNamedCopy() throws {
     try expect(RecordingDeliveryExporter.sidecarExtensions.contains("jpg"), "The picture goes with the copy")
+}
+
+/// The thumbnail keeps clear of the name caption and the pictures over the video, and
+/// goes ahead if that would leave nothing.
+func testThumbnailAvoidsSeveralStretches() throws {
+    func candidate(_ time: Double, quality: Double) -> ThumbnailCandidate {
+        ThumbnailCandidate(time: time, hasFace: true, eyeOpenness: 0.2, quality: quality)
+    }
+    let all = [candidate(1, quality: 0.9), candidate(4, quality: 0.8), candidate(8, quality: 0.5)]
+    let picked = RecordingThumbnailPicker.pick(all, duration: 12, avoidingAll: [0...2, 3...5])
+    try expect(picked == 8, "Clear of both stretches, even at lower quality: \(picked)")
+    try expect(RecordingThumbnailPicker.pick(all, duration: 12, avoidingAll: []) == 1, "With none to avoid the best wins")
+    try expect(RecordingThumbnailPicker.pick(all, duration: 12, avoidingAll: [0...9]) == 1, "If they cover everything they are ignored")
+    try expect(
+        RecordingThumbnailPicker.pick(all, duration: 12, avoiding: 0.5...2) == RecordingThumbnailPicker.pick(all, duration: 12, avoidingAll: [0.5...2]),
+        "One stretch gives the same answer both ways"
+    )
+    let faceless = [ThumbnailCandidate(time: 1, hasFace: false, eyeOpenness: nil, quality: nil)]
+    let moved = RecordingThumbnailPicker.pick(faceless, duration: 20, avoidingAll: [0...6, 6.05...9])
+    try expect(abs(moved - 9.1) < 0.001, "With no face the fallback moves past each stretch: \(moved)")
 }

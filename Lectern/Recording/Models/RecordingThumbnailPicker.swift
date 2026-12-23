@@ -80,9 +80,19 @@ nonisolated enum RecordingThumbnailPicker {
         duration: Double,
         avoiding: ClosedRange<Double>? = nil
     ) -> Double {
+        pick(candidates, duration: duration, avoidingAll: avoiding.map { [$0] } ?? [])
+    }
+
+    /// As above, keeping clear of several stretches: the name caption, and the
+    /// pictures laid over the video. Ignored where it would leave nothing.
+    static func pick(
+        _ candidates: [ThumbnailCandidate],
+        duration: Double,
+        avoidingAll avoiding: [ClosedRange<Double>]
+    ) -> Double {
         var pool = candidates
-        if let avoiding {
-            let clear = candidates.filter { !avoiding.contains($0.time) }
+        if !avoiding.isEmpty {
+            let clear = candidates.filter { candidate in !avoiding.contains { $0.contains(candidate.time) } }
             if !clear.isEmpty { pool = clear }
         }
         let withFace = pool.filter(\.hasFace)
@@ -104,9 +114,15 @@ nonisolated enum RecordingThumbnailPicker {
 
     /// `time`, or the end of the stretch when that is inside it and there is
     /// room after it.
-    private static func clearOf(_ avoiding: ClosedRange<Double>?, time: Double, duration: Double) -> Double {
-        guard let avoiding, avoiding.contains(time) else { return time }
-        let after = avoiding.upperBound + 0.1
-        return after <= duration - 0.5 ? after : time
+    private static func clearOf(_ avoiding: [ClosedRange<Double>], time: Double, duration: Double) -> Double {
+        var time = time
+        // After each stretch it is in, which may bring it into the next.
+        for _ in avoiding {
+            guard let inside = avoiding.first(where: { $0.contains(time) }) else { break }
+            let after = inside.upperBound + 0.1
+            guard after <= duration - 0.5 else { return time }
+            time = after
+        }
+        return time
     }
 }

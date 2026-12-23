@@ -18,7 +18,10 @@ struct MainWindowRecordingBar: View {
     /// The prompter is up or a take is recording, so Record is Stop.
     private let isRunning: Bool
     private let isDictating: Bool
+    /// The page has words to practise with.
+    private let canPractice: Bool
     private let onRecord: () -> Void
+    private let onPractice: () -> Void
     private let onDictate: () -> Void
     private let onChooseWindow: () -> Void
     private let onChooseArea: (AreaAspectRatioPreset) -> Void
@@ -29,7 +32,9 @@ struct MainWindowRecordingBar: View {
         controller: RecordingController,
         isRunning: Bool,
         isDictating: Bool,
+        canPractice: Bool,
         onRecord: @escaping () -> Void,
+        onPractice: @escaping () -> Void,
         onDictate: @escaping () -> Void,
         onChooseWindow: @escaping () -> Void,
         onChooseArea: @escaping (AreaAspectRatioPreset) -> Void
@@ -40,7 +45,9 @@ struct MainWindowRecordingBar: View {
         cameraManager = controller.cameraManager
         self.isRunning = isRunning
         self.isDictating = isDictating
+        self.canPractice = canPractice
         self.onRecord = onRecord
+        self.onPractice = onPractice
         self.onDictate = onDictate
         self.onChooseWindow = onChooseWindow
         self.onChooseArea = onChooseArea
@@ -70,6 +77,8 @@ struct MainWindowRecordingBar: View {
     var body: some View {
         HStack(spacing: 8) {
             recordButton
+
+            practiceButton
 
             ViewThatFits(in: .horizontal) {
                 pill(.all)
@@ -106,6 +115,29 @@ struct MainWindowRecordingBar: View {
         .accessibilityLabel(t(isStop ? "Stop" : "Record"))
     }
 
+    /// A run through the script that is judged and then put away, not kept as a take. As tall and
+    /// as bold as Record, beside it; Record stays the red one and the first.
+    private var practiceButton: some View {
+        let isOff = isRunning || isTakingARecording || isDictating || !canPractice
+        let title = t("Practice")
+
+        return Button(action: onPractice) {
+            Label(title, systemImage: "stopwatch")
+                .font(.system(size: 13, weight: .semibold))
+                .labelStyle(.titleAndIcon)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(height: Self.controlHeight)
+                .background(Color.accentColor, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(isOff)
+        .opacity(isOff ? 0.4 : 1)
+        .help(t("Practice: read the script through the camera and get a coaching card. Nothing is kept as a take."))
+        .accessibilityLabel(title)
+    }
+
     private func pill(_ labels: Labels) -> some View {
         HStack(spacing: 4) {
             Group {
@@ -118,6 +150,8 @@ struct MainWindowRecordingBar: View {
                 if capturesScreen {
                     systemAudioButton
                 }
+                divider
+                AfterRecordingMenu(showsTitle: labels == .all)
             }
             .disabled(isRunning || isTakingARecording)
             .opacity(isRunning || isTakingARecording ? 0.4 : 1)

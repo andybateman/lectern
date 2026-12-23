@@ -44,6 +44,11 @@ nonisolated struct RecordingEditOperations: Equatable, Sendable {
     /// The IDs of the cuts in the order they play, nil for the order of the
     /// recording. See `RecordingEditOrder`.
     private(set) var order: [UUID]?
+    /// Pictures over the video: see `RecordingEditOperations+Overlays`.
+    var images: [RecordingTimedImage]
+    var cutaways: [RecordingCutaway]
+    /// Clips played in sequence with the take: see `RecordingEditOperations+Clips`.
+    var clips: [RecordingSequenceClip]
     let duration: Double
     let hasCamera: Bool
     let grid: RecordingEditFrameGrid
@@ -79,6 +84,9 @@ nonisolated struct RecordingEditOperations: Equatable, Sendable {
             return next.endTime > next.startTime ? next : nil
         }
         order = RecordingEditOrder.normalised(decision.order, cuts: cuts)
+        images = Self.sanitisedImages(decision.images, duration: max(grid.duration, 0.1))
+        cutaways = Self.sanitisedCutaways(decision.cutaways, duration: max(grid.duration, 0.1))
+        clips = Self.sanitisedClips(decision.clips, duration: max(grid.duration, 0.1))
         if pieces.isEmpty {
             removals = []
         }
@@ -86,7 +94,14 @@ nonisolated struct RecordingEditOperations: Equatable, Sendable {
 
     /// What is saved and exported.
     var decision: RecordingEditDecision {
-        RecordingEditDecision(cuts: cuts, removals: removals, order: order)
+        RecordingEditDecision(
+            cuts: cuts,
+            removals: removals,
+            order: order,
+            images: images,
+            cutaways: cutaways,
+            clips: clips
+        )
     }
 
     /// What is kept: see `RecordingEditDecision.keptPieces`.
@@ -95,7 +110,7 @@ nonisolated struct RecordingEditOperations: Equatable, Sendable {
     }
 
     var timeMap: RecordingEditTimeMap {
-        RecordingEditTimeMap(kept: pieces)
+        RecordingEditTimeMap(kept: pieces, insertions: clips.insertions)
     }
 
     /// The cuts that still show something, in order.

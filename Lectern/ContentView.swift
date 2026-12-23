@@ -23,6 +23,12 @@ struct ContentView: View {
     @State private var setupCompleted = AppSetupPreferences.initialSetupCompleted
     @State private var recordingStopBarWindow = RecordingStopBarWindow()
     @StateObject private var recordingReview = RecordingReview()
+    @StateObject private var practiceSession = PracticeSession()
+    /// The coaching summary for a take that went straight to its export, on the script's screen.
+    @StateObject private var stopSummary = StopSummary()
+    /// The page a practice run belongs to, while one is under way. Nil otherwise, which is
+    /// what keeps every practice hook out of the way of Record.
+    @State private var practicePageKey: String?
     @State private var hidesMainUIForRecording = false
     @State private var mainWindowsHiddenForRecording: [NSWindow] = []
     @State private var recordingProblem: String?
@@ -250,14 +256,54 @@ struct ContentView: View {
             // Clear of the title bar, which has no bar of its own in this window.
             .padding(.top, 28)
             .id(ObjectIdentifier(review.session))
+        } else if practiceSession.isActive {
+            // A practice run's card, in the place of the script.
+            PracticeCardView(
+                session: practiceSession,
+                onBackToScript: { backToScriptFromPractice() },
+                onPracticeAgain: {
+                    practiceSession.close()
+                    startPractice()
+                }
+            )
+            // Clear of the title bar, which has no bar of its own in this window.
+            .padding(.top, 28)
         } else {
             mainContent
+        }
+    }
+
+    /// Leaves the practice card for the script. The run stays kept if its card was ready.
+    private func backToScriptFromPractice() {
+        practiceSession.close()
+        DispatchQueue.main.async { isTextFocused = true }
+    }
+
+    /// The coaching summary of a take that went straight to its export. Nothing when there is none.
+    @ViewBuilder
+    private var stopSummaryPanel: some View {
+        if stopSummary.isShowing {
+            let report: CoachingReport? = {
+                if case .ready(let report) = stopSummary.phase { return report }
+                return nil
+            }()
+            CoachingSummaryPanel(
+                report: report,
+                isMeasuringEyes: false,
+                waitingNote: stopSummary.phase == .waitingForExport
+                    ? "The export is running. How the take went follows when it has finished…"
+                    : nil,
+                onSeeAll: nil,
+                onDismiss: { stopSummary.dismiss() }
+            )
         }
     }
 
     private var mainContent: some View {
         VStack(spacing: 0) {
             pageTitleHeader
+
+            stopSummaryPanel
 
             ZStack(alignment: .topTrailing) {
                 HighlightingTextEditor(
@@ -334,6 +380,7 @@ struct ContentView: View {
                 controller: recordingController,
                 isRunning: isRunning,
                 isDictating: isDictating,
+                canPractice: currentPageHasContent,
                 onRecord: {
                     if isRunning || recordingController.isRecording {
                         stopRecordedTeleprompter()
@@ -341,6 +388,7 @@ struct ContentView: View {
                         startRecordedTeleprompter()
                     }
                 },
+                onPractice: { startPractice() },
                 onDictate: {
                     if isDictating {
                         stopDictation()
@@ -417,7 +465,7 @@ struct ContentView: View {
 
                     NavigationSplitView {
                         pageSidebar
-                            .disabled(recordingReview.isActive)
+                            .disabled(recordingReview.isActive || practiceSession.isActive)
                             .navigationSplitViewColumnWidth(min: 210, ideal: 220, max: sidebarMaxWidth)
                     } detail: {
                         detailContent
@@ -467,8 +515,8 @@ struct ContentView: View {
                 recordingController.deleteCapturedRecording(take.capturedOutput)
             }
             Button(t("Cancel"), role: .cancel) {}
-        } message: { _ in
-            Text(t("This removes the recording and every export of it in its folder. Copies saved to your export folder are kept. It cannot be undone."))
+        } message: { take in
+            Text(deleteMessage(for: take))
         }
         .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { notification in
             settingsInitialTab = notification.object as? SettingsTab ?? .appearance
@@ -894,6 +942,14 @@ struct ContentView: View {
         return true
     }
 
+    /// What deleting a take removes, and any other take that has it as a clip.
+    private func deleteMessage(for take: RecordingTake) -> String {
+        let removes = t("This removes the recording and every export of it in its folder. Copies saved to your export folder are kept. It cannot be undone.")
+        let users = RecordingClipUsage.takesUsing(recordingAt: take.capturedOutput.outputURL)
+        guard let warning = RecordingClipUsage.warning(for: users) else { return removes }
+        return "\(t(warning))\n\n\(removes)"
+    }
+
     private func reExportSheet(for take: RecordingTake) -> some View {
         ReExportSheet(
             take: take,
@@ -1151,6 +1207,7 @@ struct ContentView: View {
     }
 
     private func startRecordedTeleprompter() {
+        stopSummary.dismiss()
         isTextFocused = false
         prepareRecordingOutputName()
         let shouldShowTeleprompter = currentPageHasContent
@@ -1180,6 +1237,11 @@ struct ContentView: View {
                         startingAt: service.currentPageIndex
                     )
                 )
+                recordingController.saveFillInsForCoaching(CoachingFills.make(
+                    values: fillIns.values,
+                    pages: service.pages,
+                    startingAt: service.currentPageIndex
+                ))
                 if !run() {
                     stopRecordedTeleprompterAndPresentRenderOptions()
                 }
@@ -1188,6 +1250,81 @@ struct ContentView: View {
                 service.readPages.removeAll()
             }
         }
+    }
+
+    /// A run through the page with the camera, judged and put away instead of kept as a take.
+    /// It records where Record does not (see `RecordingController.recordPractice`).
+    private func startPractice() {
+        guard currentPageHasContent, practicePageKey == nil else { return }
+        stopSummary.dismiss()
+        isTextFocused = false
+        let pageKey = currentPracticePageKey()
+        practicePageKey = pageKey
+        hideMainUIForRecording()
+
+        recordingController.recordPractice(
+            into: PracticeStore().pageFolder(for: pageKey),
+            sessionName: PracticeStore.newRunName()
+        ) { started in
+            guard started else {
+                practicePageKey = nil
+                PracticeStore().removeEmptyFolders()
+                restoreMainUIAfterRecording()
+                recordingProblem = recordingController.lastError
+                return
+            }
+
+            recordingStopBarWindow.showStopButton(
+                controller: recordingController,
+                isPractice: true,
+                onStop: {
+                    stopRecordedTeleprompter()
+                }
+            )
+            recordingController.saveTeleprompterScriptForCaptions(
+                RecordingCaptionScript.text(
+                    pages: service.pages.map { TeleprompterFillIns.apply(values: fillIns.values, to: $0).text },
+                    startingAt: service.currentPageIndex
+                )
+            )
+            recordingController.saveFillInsForCoaching(CoachingFills.make(
+                values: fillIns.values,
+                pages: service.pages,
+                startingAt: service.currentPageIndex
+            ))
+            if !run() {
+                stopRecordedTeleprompterAndPresentRenderOptions()
+            }
+        }
+    }
+
+    /// The key that keeps a page's practice runs together: the ID its project file gives it.
+    private func currentPracticePageKey() -> String {
+        let index = service.currentPageIndex
+        var pageID: String?
+        if let projectURL = service.currentProjectDirectoryURL(), index >= 0, index < service.pageMarkdownURLs.count {
+            pageID = service.takeFolderPages(
+                projectURL: projectURL,
+                markdownURLs: service.pageMarkdownURLs,
+                titles: service.pageTitles.indices.map(service.pageTitle)
+            )[index].id
+        }
+        let fileName = index >= 0 && index < service.pageMarkdownURLs.count ? service.pageMarkdownURLs[index].lastPathComponent : nil
+        return PracticePageKey.make(pageID: pageID, fileName: fileName, title: service.pageTitle(at: index))
+    }
+
+    /// A practice run has stopped: the recorder goes back to Record, and the run is measured.
+    private func finishPractice() {
+        let pageKey = practicePageKey
+        practicePageKey = nil
+        let output = recordingController.takePendingPracticeRecording()
+        restoreMainUIAfterRecording(focusEditor: false)
+        guard let pageKey, let output else {
+            PracticeStore().removeEmptyFolders()
+            recordingProblem = recordingController.lastError ?? uiText("The practice run was not saved.")
+            return
+        }
+        practiceSession.begin(capturedOutput: output, pageKey: pageKey)
     }
 
     /// Runs the window or area picker with the main window out of the way.
@@ -1261,8 +1398,29 @@ struct ContentView: View {
         closePrompter()
         stop()
         recordingController.stopRecording {
-            presentPostRecordingRenderOptions()
+            if practicePageKey != nil {
+                finishPractice()
+            } else {
+                let take = recordingController.pendingCapturedRecording
+                if recordingController.exportPendingRecordingStraightAway() {
+                    restoreMainUIAfterRecording(focusEditor: false)
+                    if let take { beginStopSummary(for: take) }
+                } else {
+                    presentPostRecordingRenderOptions()
+                }
+            }
         }
+    }
+
+    /// The take went straight to its export, so there is no Review to show the coaching summary on:
+    /// it shows on the script's screen from the start of the export, and fills in once the export
+    /// is over so that it never delays it (see `StopSummary`). Nothing shows when no card can be made.
+    private func beginStopSummary(for take: CapturedRecordingOutput) {
+        stopSummary.begin(
+            capturedOutput: take,
+            settings: CoachingProminenceStore().settings,
+            isExporting: { recordingController.isExporting }
+        )
     }
 
     private func presentRecordedTakeEditor(
@@ -1331,6 +1489,7 @@ struct ContentView: View {
         DispatchQueue.main.async {
             recordingReview.show(
                 capturedOutput: capturedOutput,
+                afterRecordStop: true,
                 onDelete: {
                     isShowingPostRecordingOptions = false
                     recordingController.deletePendingCapturedRecording()

@@ -62,6 +62,8 @@ struct RecordingEditorPreviewCanvas: View {
                         }
                     }
                     .frame(width: fittedSize.width, height: fittedSize.height)
+                    .overlay { RecordingEditorCutawayPreview(session: session) }
+                    .overlay { RecordingEditorOverlayPreview(session: session, canvasSize: fittedSize) }
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)

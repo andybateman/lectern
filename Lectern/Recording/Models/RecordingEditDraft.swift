@@ -9,7 +9,10 @@
 import Foundation
 
 nonisolated struct RecordingEditDraft: Equatable, Sendable {
-    static let currentVersion = 1
+    /// 3 for an edit with clips in sequence, 2 for one with pictures or
+    /// cutaways, 1 otherwise. An older build leaves a file of a version it does
+    /// not know alone, so it cannot lose what is in it by saving over it.
+    static let currentVersion = 3
     static let fileSuffix = "_edit.json"
 
     var decision: RecordingEditDecision
@@ -22,6 +25,12 @@ nonisolated struct RecordingEditDraft: Equatable, Sendable {
         var removals: [RecordingEditRemoval]
         /// Absent in a file saved before cuts could be moved.
         var order: [UUID]?
+        /// Absent in a file saved before pictures could be added.
+        var images: [RecordingTimedImage]?
+        /// Absent in a file saved before cutaways could be added.
+        var cutaways: [RecordingCutaway]?
+        /// Absent in a file saved before clips could be played in sequence.
+        var clips: [RecordingSequenceClip]?
     }
 
     private struct Version: Decodable {
@@ -47,7 +56,14 @@ nonisolated struct RecordingEditDraft: Equatable, Sendable {
             return nil
         }
         return RecordingEditDraft(
-            decision: RecordingEditDecision(cuts: file.cuts, removals: file.removals, order: file.order),
+            decision: RecordingEditDecision(
+                cuts: file.cuts,
+                removals: file.removals,
+                order: file.order,
+                images: file.images ?? [],
+                cutaways: file.cutaways ?? [],
+                clips: file.clips ?? []
+            ),
             savedAt: file.savedAt
         )
     }
@@ -74,11 +90,14 @@ nonisolated struct RecordingEditDraft: Equatable, Sendable {
         encoder.dateEncodingStrategy = .iso8601
         do {
             let file = File(
-                version: currentVersion,
+                version: version(of: decision),
                 savedAt: date,
                 cuts: decision.cuts,
                 removals: decision.removals,
-                order: decision.order
+                order: decision.order,
+                images: decision.images.isEmpty ? nil : decision.images,
+                cutaways: decision.cutaways.isEmpty ? nil : decision.cutaways,
+                clips: decision.clips.isEmpty ? nil : decision.clips
             )
             try encoder.encode(file).write(to: fileURL, options: .atomic)
             return true
@@ -86,6 +105,13 @@ nonisolated struct RecordingEditDraft: Equatable, Sendable {
             print("⚠️  Failed to save the edit: \(error.localizedDescription)")
             return false
         }
+    }
+
+    /// The lowest version that can hold what the edit has, so that a build that
+    /// does not know of clips leaves a file with them in it alone.
+    private static func version(of decision: RecordingEditDecision) -> Int {
+        if !decision.clips.isEmpty { return 3 }
+        return decision.images.isEmpty && decision.cutaways.isEmpty ? 1 : 2
     }
 
     /// The newer of the saved edit and what was last exported, which is where

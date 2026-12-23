@@ -61,12 +61,18 @@ final class RecordingEditSession: ObservableObject {
     let hasCamera: Bool
 
     @Published private(set) var edit: RecordingEditOperations {
-        didSet { timeMap = edit.timeMap }
+        didSet {
+            timeMap = edit.timeMap
+            cutawaysDidChange(from: oldValue)
+            clipsDidChange(from: oldValue)
+        }
     }
+
     /// What is kept, worked out once for each change.
     private(set) var timeMap: RecordingEditTimeMap {
         didSet { pauseBands = RecordingPauses.bands(of: silences, in: timeMap) }
     }
+
     /// The places marked as fluffed while recording.
     private(set) var fluffMarks: [RecordingTakeMark] = []
     /// Why a mark has no cut to offer.
@@ -85,6 +91,18 @@ final class RecordingEditSession: ObservableObject {
     )
     .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
     .map(CaptionText.scriptWords(from:)) ?? []
+    /// The gaps that script left blank, and the words typed in for the others
+    /// before the take. Read once, for the coaching card.
+    private(set) lazy var savedScriptPlaceholders: [CaptionScriptPlaceholder] = RecordingCaptionScript.existingURL(
+        forRecordingAt: capturedOutput.outputURL,
+        sessionDirectory: capturedOutput.sessionDirectory
+    )
+    .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+    .map { CaptionText.script(from: $0).placeholders } ?? []
+    private(set) lazy var coachingFills: [CoachingFills.Fill] = CoachingFills.read(
+        forRecordingAt: capturedOutput.outputURL,
+        sessionDirectory: capturedOutput.sessionDirectory
+    )
     /// The take's sound, once it has been listened to.
     @Published private(set) var sound = RecordingEditSound.listening
     /// Pause trimming, as chosen here or the last time.
@@ -103,10 +121,39 @@ final class RecordingEditSession: ObservableObject {
     /// The pause that was clicked, while it is still the marked range.
     private(set) var selectedPause: RecordingPauseBand?
     @Published var selectedCutID: UUID?
+    /// The timed image that Delete and the inspector act on, if one is selected.
+    @Published var selectedImageID: UUID?
+    /// The cutaway that Delete and the inspector act on, if one is selected.
+    @Published var selectedCutawayID: UUID?
+    /// Whether each cutaway's clip is there, found when it is added or the edit is opened.
+    @Published var cutawayClips: [UUID: CutawayClipState] = [:]
+    /// The cutaway showing at the playhead, which the preview draws over the picture.
+    @Published var shownCutaway: ShownCutaway?
+    /// A third player, muted, for the picture of a cutaway's clip.
+    let cutawayPreview = CutawayPreviewPlayer()
+    /// Brings in a video as a take, for a cutaway.
+    let clipImport = RecordingImportController()
+    var cutawayClipTask: Task<Void, Never>?
+    /// The clip played in sequence that Delete and the inspector act on, if one is selected.
+    @Published var selectedClipID: UUID?
+    /// Whether each clip's recording is there, found when it is added or the edit is opened.
+    @Published var sequenceClipFiles: [UUID: CutawayClipState] = [:]
+    /// The sound of each clip that was found, loaded when it was looked for.
+    var sequenceClipSounds: [UUID: RecordingEditPreview.ClipSound] = [:]
+    /// Where the playhead is, when it is inside a clip: the take has no time there.
+    @Published var clipPlayhead: ClipPlayhead?
+    var sequenceClipTask: Task<Void, Never>?
+    /// Draws the safe area, the caption zone and the name caption's box over the preview.
+    @Published var showsOverlayGuides = false
+    /// The export choices, which the logo and the guides in the preview follow.
+    @Published var previewSettings = RecordingExportSettings.default
     @Published private(set) var isPlaying = false
     /// Whether the picture is that of the players that play the edit.
     @Published private(set) var showsPlayback = false
-    @Published private(set) var playheadTime: Double = 0
+    @Published private(set) var playheadTime: Double = 0 {
+        didSet { updateCutawayPreview() }
+    }
+
     /// The marked range, either end of which may still be missing.
     @Published private(set) var rangeStart: Double?
     @Published private(set) var rangeEnd: Double?
@@ -140,6 +187,8 @@ final class RecordingEditSession: ObservableObject {
     private var dragStartPlayhead: Double?
     private var listeningTask: Task<Void, Never>?
     private(set) var heardAnalysis: RecordingTakeAnalysis?
+    /// What the coaching card, the strip and the summary share. Measures nothing until one wants it.
+    let coaching = ReviewCoaching()
     /// The state a drag started from, while one is under way.
     private var interaction: RecordingEditSnapshot?
     private let screenAsset: AVURLAsset
@@ -205,6 +254,8 @@ final class RecordingEditSession: ObservableObject {
 
         preparePlayback()
         loadFraming()
+        refreshCutawayClips()
+        refreshSequenceClips()
 
         timeObserverToken = playbackScreenPlayer.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
@@ -252,6 +303,8 @@ final class RecordingEditSession: ObservableObject {
     deinit {
         listeningTask?.cancel()
         framingTask?.cancel()
+        cutawayClipTask?.cancel()
+        sequenceClipTask?.cancel()
         if let timeObserverToken {
             playbackScreenPlayer.removeTimeObserver(timeObserverToken)
         }
@@ -268,7 +321,8 @@ final class RecordingEditSession: ObservableObject {
     var blocks: [RecordingEditBlock] {
         var blocks: [RecordingEditBlock] = []
         for piece in timeMap.pieces {
-            if let last = blocks.last, last.id == piece.cut.id {
+            // The two halves of a cut with a clip between them are two blocks.
+            if let last = blocks.last, last.id == piece.cut.id, abs(piece.outputStart - last.outputEnd) < 0.000_5 {
                 blocks[blocks.count - 1] = RecordingEditBlock(
                     cut: last.cut,
                     number: last.number,
@@ -303,7 +357,10 @@ final class RecordingEditSession: ObservableObject {
     }
 
     var outputPlayheadTime: Double {
-        timeMap.nearestOutputTime(forSource: playheadTime)
+        if let clipPlayhead, let block = timeMap.clipBlocks.first(where: { $0.id == clipPlayhead.id }) {
+            return block.outputStart + min(max(0, clipPlayhead.offset), block.duration)
+        }
+        return timeMap.nearestOutputTime(forSource: playheadTime)
     }
 
     var selectedRange: (start: Double, end: Double)? {
@@ -395,6 +452,10 @@ final class RecordingEditSession: ObservableObject {
     func deleteSelection(wholePause: Bool = false) {
         endInteraction()
         focusedHandle = nil
+        // A selected picture goes first: it is the thing that was clicked last.
+        if deleteSelectedImage() { return }
+        if deleteSelectedCutaway() { return }
+        if deleteSelectedClip() { return }
         let lower: Double
         var joinOutput = 0.0
         if var range = selectedRange {
@@ -519,7 +580,16 @@ final class RecordingEditSession: ObservableObject {
         guard edit != before.operations else { return }
         history.record(before)
         save()
-        preparePlayback()
+        // Pictures over the video change nothing the players play.
+        if !edit.hasSameTimeline(as: before.operations) { preparePlayback() }
+    }
+
+    /// For the pictures: the edit as a drag began, and a way to change it while
+    /// the drag goes on.
+    var interactionOperations: RecordingEditOperations? { interaction?.operations }
+
+    func changeDuringInteraction(_ next: RecordingEditOperations) {
+        edit = next
     }
 
     func undo() {
@@ -570,10 +640,12 @@ final class RecordingEditSession: ObservableObject {
             pause()
             clearRange()
         }
+        let sameTimeline = next.hasSameTimeline(as: edit)
         edit = next
         history.record(before)
         save()
-        preparePlayback()
+        // Pictures over the video change nothing the players play.
+        if !sameTimeline { preparePlayback() }
 
         // The playhead and selection must be on something that is still there.
         let kept = timeMap.nearestKeptSourceTime(to: playheadTime)
@@ -610,6 +682,9 @@ final class RecordingEditSession: ObservableObject {
 
     func markRangeStart() {
         focusedHandle = nil
+        selectedImageID = nil
+        selectedCutawayID = nil
+        selectedClipID = nil
         selectedPause = nil
         rangeStart = playheadTime
         if let rangeEnd, rangeEnd <= playheadTime {
@@ -619,6 +694,9 @@ final class RecordingEditSession: ObservableObject {
 
     func markRangeEnd() {
         focusedHandle = nil
+        selectedImageID = nil
+        selectedCutawayID = nil
+        selectedClipID = nil
         selectedPause = nil
         rangeEnd = playheadTime
         if let rangeStart, rangeStart >= playheadTime {
@@ -638,6 +716,9 @@ final class RecordingEditSession: ObservableObject {
             return
         }
         selectedPause = nil
+        selectedImageID = nil
+        selectedCutawayID = nil
+        selectedClipID = nil
         rangeStart = start
         rangeEnd = end
     }
@@ -705,6 +786,9 @@ final class RecordingEditSession: ObservableObject {
         pause()
         endInteraction()
         focusedHandle = nil
+        selectedImageID = nil
+        selectedCutawayID = nil
+        selectedClipID = nil
         seek(toSource: band.sourceStart)
         selectedPause = band
         rangeStart = band.sourceStart
@@ -902,6 +986,9 @@ final class RecordingEditSession: ObservableObject {
     func selectCut(_ id: RecordingEditCut.ID) {
         pause()
         focusedHandle = nil
+        selectedImageID = nil
+        selectedCutawayID = nil
+        selectedClipID = nil
         if let range = edit.keptRange(of: id) {
             seek(toSource: range.start)
         }
@@ -910,6 +997,7 @@ final class RecordingEditSession: ObservableObject {
 
     /// Moves the playhead, selecting the cut it lands in.
     func seek(toSource time: Double) {
+        clipPlayhead = nil
         let target = timeMap.nearestKeptSourceTime(to: min(max(0, time), max(duration, 0.1)))
         playheadTime = target
         seekPlayers(to: target)
@@ -919,6 +1007,10 @@ final class RecordingEditSession: ObservableObject {
     func scrub(toOutput time: Double) {
         pause()
         focusedHandle = nil
+        if let block = timeMap.clipBlock(atOutput: time) {
+            enterClip(block, atOutput: time)
+            return
+        }
         seek(toSource: edit.grid.snap(timeMap.sourceTime(forOutput: time)))
     }
 
@@ -1010,14 +1102,25 @@ final class RecordingEditSession: ObservableObject {
         return timeMap.joins.min { abs($0.outputTime - now) < abs($1.outputTime - now) }
     }
 
+    /// The take's stretches and the clips played in sequence, as sound segments.
     private var playbackSegments: [RecordingAudioSegment] {
-        timeMap.pieces.map {
+        var segments = timeMap.pieces.map {
             RecordingAudioSegment(
                 sourceStart: $0.sourceStart,
                 duration: $0.cut.duration,
                 outputStart: $0.outputStart
             )
         }
+        for (number, clip) in edit.clips.enumerated() {
+            guard let block = timeMap.clipBlocks.first(where: { $0.id == clip.id }) else { continue }
+            segments.append(RecordingAudioSegment(
+                source: number + 1,
+                sourceStart: clip.clipStart,
+                duration: block.duration,
+                outputStart: block.outputStart
+            ))
+        }
+        return segments.sorted { $0.outputStart < $1.outputStart }
     }
 
     /// Gives the playing players the edit as it now is, ahead of being needed.
@@ -1027,14 +1130,20 @@ final class RecordingEditSession: ObservableObject {
         preparedSegments = segments
         showsPlayback = false
 
-        let screen = RecordingEditPreview.item(of: screenAsset, segments: segments, sourceDuration: duration)
+        let screen = RecordingEditPreview.item(
+            of: screenAsset,
+            segments: segments,
+            sourceDuration: duration,
+            clipSounds: sequenceClipSoundsByNumber(),
+            outputDuration: timeMap.outputDuration
+        )
         let screenItem = AVPlayerItem(asset: screen.composition)
         screenItem.audioMix = screen.audioMix
         playbackScreenPlayer.replaceCurrentItem(with: screenItem)
 
         if let cameraAsset {
             let camera = AVMutableComposition()
-            RecordingEditPreview.addPicture(of: cameraAsset, segments: segments, to: camera)
+            RecordingEditPreview.addPicture(of: cameraAsset, segments: segments.filter { $0.source == 0 }, to: camera)
             playbackCameraPlayer?.replaceCurrentItem(with: AVPlayerItem(asset: camera))
         }
 
@@ -1068,13 +1177,16 @@ final class RecordingEditSession: ObservableObject {
         preparePlayback()
         isPlaying = true
         playbackStopOutput = stop
-        playheadTime = start.source
+        // From inside a clip, playing goes on from there.
+        let insideClip = clipPlayhead != nil
+        let from = insideClip ? outputPlayheadTime : timeMap.nearestOutputTime(forSource: start.source)
+        if !insideClip { playheadTime = start.source }
         followPlayhead()
-
-        let from = timeMap.nearestOutputTime(forSource: start.source)
 
         // So that the look changes on the frame the next cut begins.
         let starts = timeMap.pieces.dropFirst().map {
+            NSValue(time: CMTime(seconds: $0.outputStart, preferredTimescale: 600))
+        } + timeMap.clipBlocks.map {
             NSValue(time: CMTime(seconds: $0.outputStart, preferredTimescale: 600))
         }
         if !starts.isEmpty {
@@ -1128,6 +1240,7 @@ final class RecordingEditSession: ObservableObject {
         hasStarted = true
         showsPlayback = true
         playbackScreenPlayer.play()
+        updateCutawayPreview()
     }
 
     /// Starts the camera in step with the screen, and puts it back if it strays.
@@ -1158,6 +1271,7 @@ final class RecordingEditSession: ObservableObject {
 
         keepCameraInStep()
         playheadTime = timeMap.sourceTime(forOutput: output)
+        setClipPlayhead(atOutput: output)
         followPlayhead()
         if output >= (playbackStopOutput ?? timeMap.outputDuration) - 0.005 {
             pause()
@@ -1170,6 +1284,7 @@ final class RecordingEditSession: ObservableObject {
             let output = CMTimeGetSeconds(playbackScreenPlayer.currentTime())
             if output.isFinite {
                 playheadTime = timeMap.sourceTime(forOutput: output)
+                setClipPlayhead(atOutput: output)
             }
         }
         playbackGeneration += 1
@@ -1177,6 +1292,7 @@ final class RecordingEditSession: ObservableObject {
         playbackStopOutput = nil
         playbackScreenPlayer.pause()
         playbackCameraPlayer?.pause()
+        cutawayPreview.pause()
         if let boundaryObserverToken {
             playbackScreenPlayer.removeTimeObserver(boundaryObserverToken)
             self.boundaryObserverToken = nil

@@ -8,15 +8,18 @@ final class RecordingStopBarWindow: NSObject {
     /// The bar draws its own shadow in a clear window, so the window is this much larger
     /// than the bar on every side. With less, the shadow is cut off square at the edge.
     private static let shadowInset: CGFloat = 24
+    /// The room the word "Practice" takes in the bar of a practice run.
+    fileprivate static let practiceLabelWidth: CGFloat = 66
 
     func showStopButton(
         controller: RecordingController,
+        isPractice: Bool = false,
         onStop: @escaping () -> Void
     ) {
         hide()
 
         let visibleFrame = targetVisibleFrame(for: controller.currentRecordingInterfaceFrame)
-        let barSize = NSSize(width: 154 + FluffMarkButton.width, height: 62)
+        let barSize = NSSize(width: 154 + FluffMarkButton.width + (isPractice ? Self.practiceLabelWidth : 0), height: 62)
         let margin: CGFloat = 24
         let frame = NSRect(
             x: visibleFrame.maxX - barSize.width - margin,
@@ -28,6 +31,7 @@ final class RecordingStopBarWindow: NSObject {
         let window = configuredWindow(frame: frame)
         let rootView = RecordingStopBarView(
             controller: controller,
+            isPractice: isPractice,
             onStop: { [weak self] in
                 self?.hide()
                 onStop()
@@ -119,14 +123,17 @@ private struct RecordingStopBarView: View {
     @ObservedObject private var interfaceLanguage = InterfaceLanguageSettings.shared
     @ObservedObject private var controller: RecordingController
     @ObservedObject private var recordingState: RecordingState
+    let isPractice: Bool
     let onStop: () -> Void
 
     init(
         controller: RecordingController,
+        isPractice: Bool,
         onStop: @escaping () -> Void
     ) {
         self.controller = controller
         self.recordingState = controller.recordingState
+        self.isPractice = isPractice
         self.onStop = onStop
     }
 
@@ -164,8 +171,8 @@ private struct RecordingStopBarView: View {
             .buttonStyle(.plain)
             .disabled(controller.isStopping)
             .opacity(controller.isStopping ? 0.75 : 1)
-            .help(t("Stop recording"))
-            .accessibilityLabel(t("Stop recording"))
+            .help(t(isPractice ? "Stop practice" : "Stop recording"))
+            .accessibilityLabel(t(isPractice ? "Stop practice" : "Stop recording"))
 
             Text(timeString(from: recordingState.recordingDuration))
                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
@@ -174,6 +181,14 @@ private struct RecordingStopBarView: View {
                 .frame(width: 50, alignment: .leading)
                 .padding(.leading, 6)
                 .padding(.trailing, 6)
+
+            if isPractice {
+                Text(t("Practice"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: RecordingStopBarWindow.practiceLabelWidth - 6, alignment: .leading)
+            }
 
             FluffMarkButton(marker: controller.fluffMarker)
         }

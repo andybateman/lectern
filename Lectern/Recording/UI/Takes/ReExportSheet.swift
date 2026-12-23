@@ -35,6 +35,8 @@ struct ReExportSheet: View {
     /// Nil while the recording is being read.
     @State private var sourceSize: CGSize?
     @State private var recordingProblem: String?
+    /// Why the last Export did nothing: a clip in the edit that cannot be played.
+    @State private var clipProblem: String?
 
     init(
         take: RecordingTake,
@@ -113,7 +115,8 @@ struct ReExportSheet: View {
                 RecordingExportOptionsView(
                     settings: $settings,
                     capturedOutput: take.capturedOutput,
-                    sourceSize: sourceSize
+                    sourceSize: sourceSize,
+                    hasClipsInSequence: chosenDecision?.clips.isEmpty == false
                 )
 
                 cutsSection
@@ -123,6 +126,14 @@ struct ReExportSheet: View {
                 Label(t(blockedReason), systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let clipProblem {
+                // Edit cuts is still open, to take the clip out or find it.
+                Label(clipProblem, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -145,6 +156,9 @@ struct ReExportSheet: View {
         .frame(width: 400)
         .task {
             await readRecording()
+        }
+        .onChange(of: cutsChoice) { _, _ in
+            clipProblem = nil
         }
     }
 
@@ -271,9 +285,17 @@ struct ReExportSheet: View {
 
         let decision = chosenDecision
             ?? RecordingReview.wholeTakeDecision(for: take.capturedOutput)
-        let eyeContact = RecordingExportOptionsView.eyeContactAvailability(for: take.capturedOutput)
-        RecordingExportPreferences().remember(settings, eyeContact: eyeContact)
-        dismiss()
-        onExport(decision, settings.gated(by: eyeContact))
+        Task { @MainActor in
+            // A clip that cannot be played stops the export, and says which.
+            let problems = await SequenceClips.problems(in: decision, forRecordingAt: take.capturedOutput.outputURL)
+            guard problems.isEmpty else {
+                clipProblem = SequenceClips.refusal(for: problems)
+                return
+            }
+            let eyeContact = RecordingExportOptionsView.eyeContactAvailability(for: take.capturedOutput)
+            RecordingExportPreferences().remember(settings, eyeContact: eyeContact)
+            dismiss()
+            onExport(decision, settings.gated(by: eyeContact))
+        }
     }
 }

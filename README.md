@@ -1,15 +1,15 @@
 # Lectern
 
 <!-- Project metadata: read by the project tools, hidden when the README is rendered.
-**Keywords:** Lectern, teleprompter, macOS app, CueRecord fork, camera-only recording, screen recording, captions, Parakeet speech model, eye contact, transcript editing, video editor, fluffed-line marker, even volume, noise reduction, Teams-ready export, vertical video, thumbnail, retakes, SwiftUI
+**Keywords:** Lectern, coaching card, teleprompter, macOS app, CueRecord fork, camera-only recording, screen recording, captions, Parakeet speech model, eye contact, transcript editing, video editor, fluffed-line marker, even volume and noise reduction, Teams-ready export, vertical video, thumbnail, retakes, logo, cutaways and clips
 **Status:** Active
 **Start Date:** 2026-12-09
-**Last Updated:** 2026-12-10
+**Last Updated:** 2026-12-11
 -->
 
 A macOS teleprompter that records camera-only or screen takes, then edits and exports them with captions and, if you want it, eye contact.
 
-Lectern follows your voice as you read a script, records the take, and gives you an editor for it: cuts, a transcript you can delete words from, tidying of pauses, ums and retakes, even volume and noise reduction. It exports in the original shape, 16:9, square or vertical, with burnt-in captions, a name caption and a thumbnail. Features, settings and design notes are in [HOWITWORKS.md](HOWITWORKS.md); the history is in [CHANGELOG.md](CHANGELOG.md).
+Lectern follows your voice as you read a script, records the take, and gives you an editor for it: cuts, a transcript you can delete words from, tidying of pauses, ums and retakes, even volume and noise reduction, and a coaching card that says how the take went (pace, pauses and the pauses round a name, ums, lines of the script, pitch, how sentences end, loudness and eye contact, by Locked Gaze where it can run and by head pose where it cannot) with one thing to try. Review opens on the coaching card, with a strip of things to try across the top and, after a Record stop, a short summary, when a card can be made. **Practice**, as big a button as Record, runs through a page with the camera and shows the same card in the place of the script, without keeping a take, and sets it beside your last runs of that page. It exports in the original shape, 16:9, square or vertical, with burnt-in captions, a name caption, a logo, pictures, cutaways, clips played in sequence and a thumbnail. The export choices can be made before recording, in the bar, and a camera-only take can be exported straight away without opening the editor. Features, settings and design notes are in [HOWITWORKS.md](HOWITWORKS.md); the history is in [CHANGELOG.md](CHANGELOG.md).
 
 Lectern is a hard fork of [CueRecord](https://github.com/nolangz/CueRecord) by Nolan Lai. It needs an Apple silicon Mac running macOS 14.1 or later.
 
@@ -29,13 +29,13 @@ xcodebuild -project Lectern.xcodeproj -scheme Lectern -configuration Debug \
   -destination 'platform=macOS,arch=arm64' ARCHS=arm64 build
 ```
 
-macOS asks for Camera, Microphone and Screen Recording access the first time each is needed. Run `scripts/check.sh` (lint, format, warnings, analyser and tests) before committing; [HOWITWORKS.md](HOWITWORKS.md) says what it needs.
+macOS asks for Camera, Microphone and Screen Recording access the first time each is needed. Run `scripts/check.sh` (lint, format, warnings, analyser and tests) before committing; [HOWITWORKS.md](HOWITWORKS.md) says what it needs, and describes `scripts/prosody-probe.sh`, a developer tool that measures pitch and loudness on a file from the command line.
 
 To start with your own name on the name caption, see [PersonalExample/](PersonalExample/README.md).
 
 ## Eye contact needs Locked Gaze
 
-Eye contact on export uses code from [Locked Gaze](https://github.com/albond/locked-gaze), which needs an Apple M2 or newer chip. Lectern does not include or download Locked Gaze's models: install Locked Gaze at `/Applications/Locked Gaze.app` and Lectern reads them from there. Without it, everything else works and eye contact is unavailable.
+Eye contact on export, and the eye contact row on the coaching card, use code from [Locked Gaze](https://github.com/albond/locked-gaze), which needs an Apple M2 or newer chip. Lectern does not include or download Locked Gaze's models: install Locked Gaze at `/Applications/Locked Gaze.app` and Lectern reads them from there. Without it, everything else works and export eye contact is unavailable. The coaching card then measures only where your head points, with Apple's Vision, and says so: it is a weaker measure than Locked Gaze's.
 
 The English caption model (NVIDIA Parakeet, 661 MB) is not part of the app either: Lectern downloads it when you ask for it in **Settings > Captions**.
 

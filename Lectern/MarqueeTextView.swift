@@ -69,7 +69,8 @@ struct SpeechScrollView: View {
     var topSafeInset: CGFloat = 0
 
     var isListening: Bool = true
-    @State private var scrollOffset: CGFloat = 0
+    /// Where the text sits, moved on the display's refresh (see `PrompterScroller`).
+    @State private var scroller = PrompterScroller()
     @State private var manualOffset: CGFloat = 0
     @State private var wordYPositions: [Int: CGFloat] = [:]
     @State private var containerHeight: CGFloat = 0
@@ -77,44 +78,46 @@ struct SpeechScrollView: View {
 
     var body: some View {
         GeometryReader { geo in
-            WordFlowLayout(
-                words: words,
-                highlightedCharCount: highlightedCharCount,
-                font: font,
-                highlightColor: highlightColor,
-                cueColor: cueColor,
-                cueUnreadOpacity: cueUnreadOpacity,
-                cueReadOpacity: cueReadOpacity,
-                placeholderColor: placeholderColor,
-                filledWordIndices: filledWordIndices,
-                highlightWords: !smoothScroll,
-                containerWidth: geo.size.width,
-                onWordTap: { charOffset in
-                    manualOffset = 0
-                    onWordTap?(charOffset)
-                    // Force recenter on tapped word
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            PrompterScrollOffset(scroller: scroller, manualOffset: manualOffset) {
+                WordFlowLayout(
+                    words: words,
+                    highlightedCharCount: highlightedCharCount,
+                    font: font,
+                    highlightColor: highlightColor,
+                    cueColor: cueColor,
+                    cueUnreadOpacity: cueUnreadOpacity,
+                    cueReadOpacity: cueReadOpacity,
+                    placeholderColor: placeholderColor,
+                    filledWordIndices: filledWordIndices,
+                    highlightWords: !smoothScroll,
+                    containerWidth: geo.size.width,
+                    onWordTap: { charOffset in
+                        manualOffset = 0
+                        onWordTap?(charOffset)
+                        // Force recenter on tapped word
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                            recalcCenter(containerHeight: containerHeight)
+                        }
+                    },
+                    // Whole lines, so that the page is drawn again as a line goes by and not on every frame.
+                    scrollOffset: CGFloat(scroller.cullingLine) * WordFlowLayout.lineHeight(for: font) + manualOffset,
+                    viewportHeight: geo.size.height
+                )
+                .onPreferenceChange(WordYPreferenceKey.self) { positions in
+                    let wasEmpty = wordYPositions.isEmpty
+                    wordYPositions = positions
+                    // After a page switch, wordYPositions was cleared, so recenter once new positions arrive
+                    if wasEmpty && !positions.isEmpty {
                         recalcCenter(containerHeight: containerHeight)
                     }
-                },
-                scrollOffset: scrollOffset + manualOffset,
-                viewportHeight: geo.size.height
-            )
-            .onPreferenceChange(WordYPreferenceKey.self) { positions in
-                let wasEmpty = wordYPositions.isEmpty
-                wordYPositions = positions
-                // After a page switch, wordYPositions was cleared — recenter once new positions arrive
-                if wasEmpty && !positions.isEmpty {
-                    recalcCenter(containerHeight: containerHeight)
                 }
             }
-            .offset(y: scrollOffset + manualOffset)
-            .animation(smoothScroll ? .linear(duration: 0.06) : .easeOut(duration: 0.5), value: scrollOffset)
+            .background(PrompterDisplayLink(scroller: scroller))
             .animation(.easeOut(duration: 0.15), value: manualOffset)
             .onChange(of: geo.size.height) { _, newHeight in
                 containerHeight = newHeight
                 if highlightedCharCount == 0 && smoothWordProgress == 0 {
-                    scrollOffset = initialScrollOffset(containerHeight: newHeight)
+                    scroller.retarget(to: initialScrollOffset(containerHeight: newHeight), duration: PrompterScrollTiming.jump)
                 } else if isListening {
                     recalcCenter(containerHeight: newHeight)
                 }
@@ -138,13 +141,17 @@ struct SpeechScrollView: View {
                 }
             }
             .onChange(of: words) { _, _ in
-                scrollOffset = initialScrollOffset(containerHeight: containerHeight)
+                scroller.retarget(to: initialScrollOffset(containerHeight: containerHeight), duration: PrompterScrollTiming.jump)
                 manualOffset = 0
                 wordYPositions = [:]
             }
+            .onChange(of: font.pointSize) { _, _ in
+                scroller.lineHeight = Double(WordFlowLayout.lineHeight(for: font))
+            }
             .onAppear {
                 containerHeight = geo.size.height
-                scrollOffset = initialScrollOffset(containerHeight: containerHeight)
+                scroller.lineHeight = Double(WordFlowLayout.lineHeight(for: font))
+                scroller.retarget(to: initialScrollOffset(containerHeight: containerHeight), duration: PrompterScrollTiming.jump)
             }
             .overlay(
                 ScrollWheelView(
@@ -237,21 +244,18 @@ struct SpeechScrollView: View {
     private func recalcCenter(containerHeight: CGFloat) {
         if smoothScroll {
             let anchorY = smoothReadLineY(containerHeight: containerHeight)
-            let wordIdx = Int(smoothWordProgress)
-            let fraction = smoothWordProgress - Double(wordIdx)
-            let clampedIdx = max(0, min(wordIdx, words.count - 1))
-            guard let wordY = wordYPositions[clampedIdx] else { return }
-            let nextY = wordYPositions[clampedIdx + 1] ?? wordY
-            let interpolatedY = wordY + (nextY - wordY) * CGFloat(fraction)
-            scrollOffset = anchorY - interpolatedY
+            // Evenly along each line, not held for its words and then a whole line in one.
+            let lineMap = PrompterLineMap(wordY: wordYPositions.mapValues { Double($0) })
+            guard let y = lineMap.y(atProgress: smoothWordProgress) else { return }
+            scroller.retarget(to: Double(anchorY) - y, duration: PrompterScrollTiming.follow)
         } else {
             // Word-tracking/voice-activated: keep the active line at the configured read position.
             let wordIdx = activeWordIndex()
             if let wordY = wordYPositions[wordIdx] {
                 let target = targetLineY(containerHeight: containerHeight) - wordY
                 // Only update if it actually changed to avoid redundant animations
-                if abs(scrollOffset - target) > 1 {
-                    scrollOffset = target
+                if abs(CGFloat(scroller.target) - target) > 1 {
+                    scroller.retarget(to: Double(target), duration: PrompterScrollTiming.lineStep)
                 }
             }
         }
@@ -271,7 +275,7 @@ struct SpeechScrollView: View {
         let readLineY = smoothScroll
             ? smoothReadLineY(containerHeight: containerHeight)
             : targetLineY(containerHeight: containerHeight)
-        let targetY = readLineY - (scrollOffset + manualOffset)
+        let targetY = readLineY - (CGFloat(scroller.target) + manualOffset)
 
         // Find the closest word and interpolate
         let sorted = wordYPositions.sorted { $0.key < $1.key }
@@ -328,10 +332,19 @@ struct WordFlowLayout: View {
     // Compute line spacing based on font metrics — fonts with large built-in
     // line height (e.g. OpenDyslexic) need less extra spacing
     private var lineSpacing: CGFloat {
+        Self.lineSpacing(for: font)
+    }
+
+    private static func lineSpacing(for font: NSFont) -> CGFloat {
         let intrinsicHeight = font.ascender - font.descender + font.leading
         let ratio = intrinsicHeight / font.pointSize
         // System fonts: ratio ~1.2, OpenDyslexic: ratio ~1.7+
         return ratio > 1.5 ? 2 : 8
+    }
+
+    /// The height one line is counted as, which the lines drawn are chosen by.
+    static func lineHeight(for font: NSFont) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading) + lineSpacing(for: font)
     }
 
     private var fastPaceColor: Color {
@@ -379,7 +392,7 @@ struct WordFlowLayout: View {
         let rowAlignment: Alignment = centersMarkedBreathLines ? .center : .leading
 
         // Estimate line height for visibility culling using actual font metrics
-        let lineH = ceil(font.ascender - font.descender + font.leading) + lineSpacing
+        let lineH = Self.lineHeight(for: font)
 
         // Determine visible range of lines
         let canCull = viewportHeight > 0 && totalLines > 0
@@ -694,6 +707,27 @@ struct AudioWaveformProgressView: View {
                     .animation(.easeOut(duration: 0.08), value: level)
             }
         }
+    }
+}
+
+/// The waveform with the levels read here, in a view of its own: they change some forty
+/// times a second, and read in the prompter they would draw the whole page that often.
+struct LiveAudioWaveformProgressView: View {
+    let speechRecognizer: SpeechRecognizer
+    let progress: Double
+
+    var body: some View {
+        AudioWaveformProgressView(levels: speechRecognizer.audioLevels, progress: progress)
+    }
+}
+
+/// The last words the recogniser heard, read in a view of its own for the same reason.
+struct LastSpokenWordsView: View {
+    let speechRecognizer: SpeechRecognizer
+    let count: Int
+
+    var body: some View {
+        Text(speechRecognizer.lastSpokenText.split(separator: " ").suffix(count).joined(separator: " "))
     }
 }
 

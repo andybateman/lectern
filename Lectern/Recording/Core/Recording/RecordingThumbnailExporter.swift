@@ -30,12 +30,15 @@ nonisolated enum RecordingThumbnailExporter {
     ///   - timeMap: How the recording's times land in the export.
     ///   - lowerThird: The name caption, if it is on: the automatic choice keeps
     ///     clear of the moments it shows.
+    ///   - alsoAvoiding: Other stretches of the export to keep clear of, where
+    ///     pictures lie over the video.
     /// - Returns: The file written, if any, and what to tell the user.
     static func writeThumbnail(
         forVideoAt videoURL: URL,
         thumbnail: RecordingExportThumbnail,
         timeMap: RecordingEditTimeMap,
         lowerThird: LowerThirdConfiguration?,
+        alsoAvoiding stretches: [ClosedRange<Double>] = [],
         progress: RecordingExportPassProgress? = nil
     ) async -> (url: URL?, notes: [String]) {
         if thumbnail == .none { return (nil, []) }
@@ -57,8 +60,13 @@ nonisolated enum RecordingThumbnailExporter {
             if let time {
                 chosen = time
             } else {
-                let avoiding = lowerThird.flatMap { LowerThirdTiming.window(for: $0, exportDuration: duration) }
-                chosen = try await automaticTime(for: asset, duration: duration, avoiding: avoiding, progress: progress)
+                let caption = lowerThird.flatMap { LowerThirdTiming.window(for: $0, exportDuration: duration) }
+                chosen = try await automaticTime(
+                    for: asset,
+                    duration: duration,
+                    avoiding: (caption.map { [$0] } ?? []) + stretches,
+                    progress: progress
+                )
             }
 
             let url = Self.url(forVideoAt: videoURL)
@@ -85,7 +93,7 @@ nonisolated enum RecordingThumbnailExporter {
     private static func automaticTime(
         for asset: AVAsset,
         duration: Double,
-        avoiding: ClosedRange<Double>?,
+        avoiding: [ClosedRange<Double>],
         progress: RecordingExportPassProgress?
     ) async throws -> Double {
         let generator = generator(for: asset, longSide: candidateLongSide)
@@ -98,7 +106,7 @@ nonisolated enum RecordingThumbnailExporter {
             }
             candidates.append(candidate(from: image, at: time))
         }
-        return RecordingThumbnailPicker.pick(candidates, duration: duration, avoiding: avoiding)
+        return RecordingThumbnailPicker.pick(candidates, duration: duration, avoidingAll: avoiding)
     }
 
     /// The largest face of the picture, how open its eyes are and how good a

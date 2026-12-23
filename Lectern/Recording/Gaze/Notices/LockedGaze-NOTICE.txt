@@ -5,7 +5,12 @@ Commit: 274f4e4744fc30005f471c44f626dbcc4ccdc5aa
 Licence: MIT, Copyright (c) 2026 albond (LockedGaze-LICENSE.txt)
 
 Copied with a header comment only:
-  Native/LGFramePipeline.mm, Native/include/LGFramePipeline.h, Tests/NativeTests/main.swift
+  Tests/NativeTests/main.swift
+Copied with a header comment and one addition each (build 0.41):
+  Native/LGFramePipeline.mm, Native/include/LGFramePipeline.h
+  The addition is LGGazeMeasurement and -measureGazeForPixelBuffer:error:, which read where the
+  speaker looks (face, landmarks and encoder, no decoder, no compositing, no output). It is added
+  at the end of the .mm and in the .h; apart from the change line of the header, no existing line of either file is edited.
 Adapted:
   Sources/Core/ModelStore.swift, Sources/Core/LandmarkHead.swift,
   Sources/Core/GazeError.swift, scripts/build-opencv.sh

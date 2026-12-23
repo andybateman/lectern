@@ -116,7 +116,8 @@ struct ExternalDisplayView: View {
     // Timer-based scroll for classic & silence-paused modes
     @State private var timerWordProgress: Double = 0
     @State private var isUserScrolling: Bool = false
-    private let scrollTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+    private let scrollTimer = Timer.publish(every: PrompterSteadyPace.tickInterval, on: .main, in: .common).autoconnect()
+    @State private var lastScrollTick: Double?
 
     private var listeningMode: ListeningMode {
         NotchSettings.shared.listeningMode
@@ -218,15 +219,18 @@ struct ExternalDisplayView: View {
         .onChange(of: content.rewind.map(ObjectIdentifier.init)) { _, _ in
             goBackToSayAgain()
         }
-        .onReceive(scrollTimer) { _ in
+        .onReceive(scrollTimer) { now in
+            // By the clock, so that a tick that comes late does not slow the text down.
+            let elapsed = PrompterSteadyPace.elapsed(since: lastScrollTick, now: now.timeIntervalSinceReferenceDate)
+            lastScrollTick = now.timeIntervalSinceReferenceDate
             guard !isDone, !isUserScrolling else { return }
             let speed = NotchSettings.shared.scrollSpeed // words per second
             switch listeningMode {
             case .classic:
-                timerWordProgress += speed * 0.05
+                timerWordProgress += speed * elapsed
             case .silencePaused:
                 if speechRecognizer.isListening && speechRecognizer.isSpeaking {
-                    timerWordProgress += speed * 0.05
+                    timerWordProgress += speed * elapsed
                 }
             case .wordTracking:
                 break
@@ -274,8 +278,8 @@ struct ExternalDisplayView: View {
                 Spacer().frame(height: 20)
 
                 HStack(alignment: .center, spacing: 16) {
-                    AudioWaveformProgressView(
-                        levels: speechRecognizer.audioLevels,
+                    LiveAudioWaveformProgressView(
+                        speechRecognizer: speechRecognizer,
                         progress: totalCharCount > 0
                             ? Double(effectiveCharCount) / Double(totalCharCount)
                             : 0
@@ -283,7 +287,7 @@ struct ExternalDisplayView: View {
                     .frame(width: 240, height: 32)
 
                     if listeningMode == .wordTracking {
-                        Text(speechRecognizer.lastSpokenText.split(separator: " ").suffix(5).joined(separator: " "))
+                        LastSpokenWordsView(speechRecognizer: speechRecognizer, count: 5)
                             .font(.system(size: 18, weight: .medium))
                             .foregroundStyle(.white.opacity(0.5))
                             .lineLimit(1)

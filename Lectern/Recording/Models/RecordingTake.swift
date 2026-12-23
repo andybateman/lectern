@@ -63,7 +63,7 @@ enum RecordingTakeDiscovery {
     }
 
     /// The folders of the project that hold a take.
-    static func takeFolderNames(in projectURL: URL, fileManager: FileManager = .default) -> [String] {
+    nonisolated static func takeFolderNames(in projectURL: URL, fileManager: FileManager = .default) -> [String] {
         let directories = ((try? fileManager.contentsOfDirectory(
             at: projectURL,
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -93,7 +93,7 @@ enum RecordingTakeDiscovery {
         return nil
     }
 
-    private static func takes(
+    static func takes(
         inFolders names: [String],
         of projectURL: URL,
         fileManager: FileManager
@@ -164,7 +164,7 @@ enum RecordingTakeDiscovery {
             }
     }
 
-    private static func primaryScreenRecordingURLs(in directory: URL, fileManager: FileManager) -> [URL] {
+    private nonisolated static func primaryScreenRecordingURLs(in directory: URL, fileManager: FileManager) -> [URL] {
         guard fileManager.fileExists(atPath: directory.path) else { return [] }
 
         return ((try? fileManager.contentsOfDirectory(
@@ -183,7 +183,7 @@ enum RecordingTakeDiscovery {
         }
     }
 
-    private static func isPrimaryScreenRecordingFile(_ url: URL) -> Bool {
+    private nonisolated static func isPrimaryScreenRecordingFile(_ url: URL) -> Bool {
         guard url.pathExtension.lowercased() == "mov" else { return false }
 
         let stem = url.deletingPathExtension().lastPathComponent
@@ -208,7 +208,7 @@ enum RecordingTakeDiscovery {
     }
 
     /// Later take folders of a page are numbered from 2.
-    private nonisolated static func removingTakeFolderNumber(from name: String) -> String {
+    nonisolated static func removingTakeFolderNumber(from name: String) -> String {
         guard let range = name.range(of: #" ([2-9]|[1-9]\d+)$"#, options: .regularExpression) else {
             return name
         }
@@ -216,7 +216,7 @@ enum RecordingTakeDiscovery {
         return String(name[..<range.lowerBound])
     }
 
-    private static func creationDate(for url: URL) -> Date? {
+    private nonisolated static func creationDate(for url: URL) -> Date? {
         let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
         return values?.creationDate ?? values?.contentModificationDate
     }

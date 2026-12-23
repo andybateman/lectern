@@ -106,4 +106,78 @@ nonisolated enum ExportAudioFile {
             try body(samples(of: buffer))
         }
     }
+
+    /// One of the working files to be put together: where it starts in the
+    /// whole, in frames, and how much louder or quieter it goes in.
+    struct Part {
+        var url: URL
+        var startFrame: Int
+        var factor: Float
+    }
+
+    /// Adds the files together into one of `frames`, each from its own start,
+    /// a block at a time. Where they do not meet there is silence.
+    static func sum(_ parts: [Part], channels: Int, frames: Int, to url: URL) throws {
+        let files = try parts.map { part -> (file: AVAudioFile, part: Part) in
+            try (AVAudioFile(forReading: part.url, commonFormat: .pcmFormatFloat32, interleaved: false), part)
+        }
+        let blockFormat = try format(channels: channels)
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: blockFormat,
+            frameCapacity: AVAudioFrameCount(blockFrames)
+        ) else {
+            throw ExportAudioError.unreadable("no buffer to put the sound together")
+        }
+        try write(to: url, channels: channels) { append in
+            var position = 0
+            while position < frames {
+                try Task.checkCancellation()
+                let count = min(blockFrames, frames - position)
+                var block = [[Float]](repeating: [Float](repeating: 0, count: count), count: channels)
+                for (file, part) in files {
+                    let lower = max(position, part.startFrame)
+                    let upper = min(position + count, part.startFrame + Int(file.length))
+                    guard upper > lower else { continue }
+                    let wanted = AVAudioFramePosition(lower - part.startFrame)
+                    if file.framePosition != wanted { file.framePosition = wanted }
+                    // A read may hand back less than it was asked for.
+                    var done = 0
+                    while done < upper - lower {
+                        try file.read(into: buffer, frameCount: AVAudioFrameCount(upper - lower - done))
+                        let have = Int(buffer.frameLength)
+                        guard have > 0, let data = buffer.floatChannelData else { break }
+                        let offset = lower - position + done
+                        for channel in 0..<channels {
+                            let source = data[min(channel, Int(buffer.format.channelCount) - 1)]
+                            for frame in 0..<have {
+                                block[channel][offset + frame] += source[frame] * part.factor
+                            }
+                        }
+                        done += have
+                    }
+                }
+                try append(block)
+                position += count
+            }
+        }
+    }
+
+    /// Adds the next frames of a file to `samples`, as many as it has of them.
+    static func add(from file: AVAudioFile, to samples: inout [[Float]]) throws {
+        let wanted = samples.first?.count ?? 0
+        guard wanted > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(wanted))
+        else { return }
+        var done = 0
+        while done < wanted, file.framePosition < file.length {
+            try file.read(into: buffer, frameCount: AVAudioFrameCount(wanted - done))
+            let have = Int(buffer.frameLength)
+            guard have > 0, let data = buffer.floatChannelData else { break }
+            for channel in samples.indices {
+                let source = data[min(channel, Int(buffer.format.channelCount) - 1)]
+                for frame in 0..<have { samples[channel][done + frame] += source[frame] }
+            }
+            done += have
+        }
+    }
 }

@@ -24,16 +24,7 @@ private nonisolated struct CameraOverlayMetadataSample: Codable, Sendable {
     let size: String
 }
 
-private nonisolated struct ResolvedRecordingEditCut: Sendable {
-    let cut: RecordingEditCut
-    let startSeconds: Double
-    let endSeconds: Double
-    let outputStartSeconds: Double
-
-    var duration: Double {
-        max(0, endSeconds - startSeconds)
-    }
-}
+private typealias ResolvedRecordingEditCut = RecordingResolvedCut
 
 private nonisolated struct CodableRect: Codable, Equatable, Sendable {
     let x: Double
@@ -1557,6 +1548,28 @@ class ScreenRecorder: NSObject, ObservableObject {
                 )
             }
 
+            // Other takes shown over this one are found and checked first, once.
+            // None, and so nothing looked for, in an edit without cutaways.
+            var cutawayClips: [ResolvedCutaway] = []
+            if !decision.cutaways.isEmpty {
+                let project = RecordingTimedImageFiles.sessionDirectory(forRecordingAt: screenURL).deletingLastPathComponent()
+                cutawayClips = await CutawayClips.resolve(decision.cutaways, inProject: project, notes: &notes)
+            }
+
+            // Clips played in sequence are checked once more here. The editor and
+            // the start of the export refuse first, so this is the last stop for
+            // one that went missing in between: none is rendered without.
+            var sequenceClips: [ResolvedSequenceClip] = []
+            if !decision.clips.isEmpty {
+                let project = SequenceClips.projectURL(forRecordingAt: screenURL)
+                let checked = await SequenceClips.check(decision.clips, inProject: project)
+                guard checked.problems.isEmpty else {
+                    notes.append(SequenceClips.refusal(for: checked.problems))
+                    return nil
+                }
+                sequenceClips = checked.found
+            }
+
             print("🎞️  Rendering edited recording: \(editedURL.lastPathComponent)")
             let rendered = try Self.renderEditedVideo(
                 screenURL: screenURL,
@@ -1569,6 +1582,8 @@ class ScreenRecorder: NSObject, ObservableObject {
                 gazeFiltersScreenStream: isCameraOnlyTake,
                 reframe: reframe,
                 framing: takeFraming,
+                cutawayClips: cutawayClips,
+                sequenceClips: sequenceClips,
                 notes: &notes,
                 progress: progress?.handler(for: .render)
             )
@@ -1590,6 +1605,7 @@ class ScreenRecorder: NSObject, ObservableObject {
                 outputURL: editedURL,
                 cuts: decision.cuts,
                 cutOrder: decision.order,
+                clips: sequenceClips,
                 audio: exportSettings.audio,
                 isCameraOnlyTake: isCameraOnlyTake,
                 notes: &notes,
@@ -1782,6 +1798,8 @@ class ScreenRecorder: NSObject, ObservableObject {
         gazeFiltersScreenStream: Bool = false,
         reframe: ReframePath? = nil,
         framing: RecordingTakeFraming? = nil,
+        cutawayClips: [ResolvedCutaway] = [],
+        sequenceClips: [ResolvedSequenceClip] = [],
         notes: inout [String],
         progress: RecordingExportPassProgress? = nil
     ) throws -> Bool {
@@ -1836,12 +1854,16 @@ class ScreenRecorder: NSObject, ObservableObject {
             (cameraReader, cameraOutput) = (camera.0, camera.1)
         }
 
-        let resolvedCuts = Self.resolvedEditCuts(
+        // Clips played in sequence push the take's footage later, and a clip in
+        // the middle of a stretch splits it. With none, the cuts are as they were.
+        let programme = RecordingProgramme.resolve(
             decision.cuts,
             order: decision.order,
             totalDuration: CMTimeGetSeconds(screenAsset.duration),
-            hasCamera: cameraOutput != nil
+            hasCamera: cameraOutput != nil,
+            insertions: sequenceClips.map(\.clip.insertion)
         )
+        let resolvedCuts = programme.resolvedCuts
         guard !resolvedCuts.isEmpty else { return false }
 
         // A taller or squarer export of a take recorded without the screen is
@@ -1914,17 +1936,23 @@ class ScreenRecorder: NSObject, ObservableObject {
         var gazeCameraPixelBuffer: CVPixelBuffer?
         var gazeCameraTime: CMTime?
 
-        let editedSeconds = resolvedCuts.reduce(0) { $0 + ($1.endSeconds - $1.startSeconds) }
+        // The take's own footage, which eye contact works on, and the whole
+        // video with any clips, which the progress and the captions follow.
+        let takeSeconds = resolvedCuts.reduce(0) { $0 + ($1.endSeconds - $1.startSeconds) }
+        let editedSeconds = programme.outputDuration
         if let gazeFilter,
            let frameRate = gazeFiltersScreenStream
                ? screenTrack.nominalFrameRate
                : cameraOutput?.track.nominalFrameRate {
-            gazeFilter.expectedFrameCount = Int(editedSeconds * min(Double(frameRate), Double(maxFrameRate ?? .max)))
+            gazeFilter.expectedFrameCount = Int(takeSeconds * min(Double(frameRate), Double(maxFrameRate ?? .max)))
         }
 
         // Drawn once; each frame only picks its opacity and place.
         var lowerThird: LowerThirdOverlay?
-        if let configuration = exportSettings.lowerThird {
+        if var configuration = exportSettings.lowerThird {
+            // After an intro it starts on the take's own footage, as long after
+            // that begins as it would at the start of a take with no intro.
+            configuration.startDelay += programme.stretches.first?.outputStart ?? 0
             let made = LowerThirdOverlay.make(
                 configuration: configuration,
                 frameSize: outputSize,
@@ -1938,6 +1966,43 @@ class ScreenRecorder: NSObject, ObservableObject {
                 notes.append("The name caption could not be drawn, so the export has none.")
             }
         }
+
+        // The logo and the pictures, drawn once. Nil, and so no change to a
+        // frame, with none chosen or added.
+        let overlayPieces = resolvedCuts.map {
+            OverlayTimePiece(sourceStart: $0.startSeconds, sourceEnd: $0.endSeconds, outputStart: $0.outputStartSeconds)
+        }
+        let sessionDirectory = RecordingTimedImageFiles.sessionDirectory(forRecordingAt: screenURL)
+        let frameOverlays = RecordingFrameOverlays.make(
+            settings: exportSettings,
+            frameSize: outputSize,
+            nameCaptionEnabled: lowerThird != nil,
+            timedImages: RecordingFrameOverlays.TimedImages(
+                images: decision.images,
+                pieces: overlayPieces,
+                url: { image in
+                    RecordingTimedImageFiles.url(forFile: image.file, recordingURL: screenURL, sessionDirectory: sessionDirectory)
+                }
+            ),
+            clipRanges: programme.clips.map { $0.outputStart...$0.outputEnd },
+            notes: &notes
+        )
+        // Other takes' pictures over this one. Nil, and so no change to a frame,
+        // in an edit without any that could be found.
+        let cutawayFeeder = cutawayClips.isEmpty ? nil : CutawayFeeder(
+            items: cutawayClips,
+            pieces: overlayPieces,
+            outputSize: outputSize,
+            aspect: exportSettings.aspectRatio
+        )
+        defer { cutawayFeeder?.finish() }
+        // A still screen sends no frames, so a picture fading over one, or a
+        // clip playing over one, is given them. Empty, and so never used,
+        // unless one of those is there.
+        let fadeWindows = (frameOverlays?.fadeWindows ?? []) + (cutawayFeeder?.activeRanges ?? [])
+        let fillRate = Double(min(maxFrameRate ?? 30, 30))
+        var heldFrame: CIImage?
+        var lastDrawnSeconds: Double?
 
         func advanceCameraFrame(to screenTime: CMTime) {
             while let sample = nextCameraSample {
@@ -1957,6 +2022,107 @@ class ScreenRecorder: NSObject, ObservableObject {
 
         var frameLimiter = maxFrameRate.map(RecordingExportFrameLimiter.init(maxFrameRate:))
         var writerFailed = false
+
+        /// Frames drawn from the held picture where the take sent none and a
+        /// picture is fading or a clip is playing. Nothing when neither is.
+        func drawFillFrames(after last: Double, before next: Double, held: CIImage) {
+            guard !fadeWindows.isEmpty else { return }
+            for fill in RecordingFrameClock.fillTimes(after: last, before: next, rate: fillRate, active: fadeWindows) {
+                guard frameLimiter?.shouldKeep(fill) != false,
+                      let fillBuffer = Self.createPixelBuffer(from: adapter),
+                      Self.waitForWriter(writer, input: writerInput)
+                else { continue }
+                autoreleasepool {
+                    let base = cutawayFeeder?.picture(atOutput: fill) ?? held
+                    let image = frameOverlays?.composited(over: base, atOutput: fill) ?? base
+                    let finished = lowerThird?.composited(over: image, at: fill) ?? image
+                    ciContext.render(finished, to: fillBuffer, bounds: outputExtent, colorSpace: RecordingVideoColor.renderColorSpace)
+                    RecordingVideoColor.tag(fillBuffer)
+                }
+                adapter.append(fillBuffer, withPresentationTime: CMTime(seconds: fill, preferredTimescale: 600))
+            }
+        }
+
+        // Clips played in sequence, in play order, and the next one still to draw.
+        let clipSlots = programme.clips
+        let clipsByID = Dictionary(sequenceClips.map { ($0.clip.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var nextClip = 0
+
+        /// A clip's frames from its own file, each put into the export's frame
+        /// and stamped at its place in the export. Only the clip's picture: no
+        /// eye contact, layout or crop, and no name caption, which is the
+        /// take's. The logo goes over it only if asked to.
+        func drawClip(_ slot: RecordingProgramme.ClipSlot) {
+            // What the take had on screen is not what comes back after a clip.
+            heldFrame = nil
+            lastDrawnSeconds = nil
+            gazeFilter?.reset()
+            gazeCameraTime = nil
+            gazeCameraPixelBuffer = nil
+            guard let resolved = clipsByID[slot.insertion.id] else { return }
+            let clip = resolved.clip
+            guard let clipReader = try? AVAssetReader(asset: resolved.asset) else {
+                writerFailed = true
+                return
+            }
+            clipReader.timeRange = CMTimeRange(
+                start: CMTime(seconds: clip.clipStart, preferredTimescale: 600),
+                end: CMTime(seconds: clip.clipEnd, preferredTimescale: 600)
+            )
+            let clipOutput = AVAssetReaderTrackOutput(track: resolved.track, outputSettings: readerSettings)
+            clipOutput.alwaysCopiesSampleData = false
+            guard clipReader.canAdd(clipOutput) else {
+                writerFailed = true
+                return
+            }
+            clipReader.add(clipOutput)
+            guard clipReader.startReading() else {
+                writerFailed = true
+                return
+            }
+            defer { clipReader.cancelReading() }
+
+            var isFirstFrame = true
+            while let sample = clipOutput.copyNextSampleBuffer() {
+                let clipSeconds = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
+                guard clipSeconds.isFinite else { continue }
+                // The first frame stands for the clip's start, however shortly after it is stamped.
+                let into = isFirstFrame ? 0 : max(0, clipSeconds - clip.clipStart)
+                guard into < slot.insertion.duration else { break }
+                let outputSeconds = slot.outputStart + into
+                if frameLimiter?.shouldKeep(outputSeconds) == false { continue }
+                guard let clipBuffer = CMSampleBufferGetImageBuffer(sample),
+                      let outputPixelBuffer = Self.createPixelBuffer(from: adapter)
+                else { continue }
+                isFirstFrame = false
+
+                autoreleasepool {
+                    let picture = CutawayFeeder.framedPicture(
+                        clipBuffer,
+                        framing: resolved.framing,
+                        fit: clip.fit,
+                        outputSize: outputSize,
+                        aspect: exportSettings.aspectRatio
+                    ) ?? CIImage(color: .black).cropped(to: outputExtent)
+                    let finalImage = frameOverlays?.composited(over: picture, atOutput: outputSeconds) ?? picture
+                    ciContext.render(
+                        finalImage,
+                        to: outputPixelBuffer,
+                        bounds: outputExtent,
+                        colorSpace: RecordingVideoColor.renderColorSpace
+                    )
+                    RecordingVideoColor.tag(outputPixelBuffer)
+                }
+                guard Self.waitForWriter(writer, input: writerInput) else {
+                    writerFailed = true
+                    return
+                }
+                adapter.append(outputPixelBuffer, withPresentationTime: CMTime(seconds: outputSeconds, preferredTimescale: 600))
+                if editedSeconds > 0 {
+                    progress?(outputSeconds / editedSeconds)
+                }
+            }
+        }
 
         for run in runs {
             if runs.count > 1 {
@@ -2008,6 +2174,16 @@ class ScreenRecorder: NSObject, ObservableObject {
 
                 // Before any work is done on a frame that is not wanted.
                 let outputSeconds = resolvedCut.outputStartSeconds + (screenSeconds - resolvedCut.startSeconds)
+                // Clips that play before this footage come first.
+                while nextClip < clipSlots.count, clipSlots[nextClip].outputStart <= outputSeconds + 0.000_5 {
+                    drawClip(clipSlots[nextClip])
+                    nextClip += 1
+                    if writerFailed { break }
+                }
+                if writerFailed { break }
+                if let held = heldFrame, let last = lastDrawnSeconds {
+                    drawFillFrames(after: last, before: outputSeconds, held: held)
+                }
                 if frameLimiter?.shouldKeep(outputSeconds) == false {
                     continue
                 }
@@ -2080,8 +2256,18 @@ class ScreenRecorder: NSObject, ObservableObject {
                             .cropped(to: outputExtent)
                     }
 
-                    // Last, so that nothing moves it: the picture is final.
-                    let finalImage = lowerThird?.composited(over: framedImage, at: outputSeconds) ?? framedImage
+                    // The logo goes over the picture, then the name caption over
+                    // both, last, so that nothing moves it: the picture is final.
+                    if !fadeWindows.isEmpty {
+                        heldFrame = framedImage
+                        lastDrawnSeconds = outputSeconds
+                    }
+                    // A cutaway replaces the whole picture, and the logo and pictures
+                    // go over it. The main picture was still made above, so that
+                    // eye contact runs on and there is no seam when it returns.
+                    let picture = cutawayFeeder?.picture(atOutput: outputSeconds) ?? framedImage
+                    let withOverlays = frameOverlays?.composited(over: picture, atOutput: outputSeconds) ?? picture
+                    let finalImage = lowerThird?.composited(over: withOverlays, at: outputSeconds) ?? withOverlays
                     ciContext.render(
                         finalImage,
                         to: outputPixelBuffer,
@@ -2107,6 +2293,18 @@ class ScreenRecorder: NSObject, ObservableObject {
             screenReader.cancelReading()
             cameraReader?.cancelReading()
             if writerFailed { break }
+        }
+
+        // Clips that come after all of the take's footage.
+        while !writerFailed, nextClip < clipSlots.count {
+            drawClip(clipSlots[nextClip])
+            nextClip += 1
+        }
+
+        // A still screen can end inside a fade or a clip, with no frame left to
+        // draw the rest of it on.
+        if !writerFailed, let held = heldFrame, let last = lastDrawnSeconds {
+            drawFillFrames(after: last, before: editedSeconds, held: held)
         }
 
         guard writer.status == .writing else { return false }
@@ -2562,46 +2760,16 @@ class ScreenRecorder: NSObject, ObservableObject {
         _ cuts: [RecordingEditCut],
         order: [UUID]? = nil,
         totalDuration: Double,
-        hasCamera: Bool
+        hasCamera: Bool,
+        insertions: [RecordingProgramme.Insertion] = []
     ) -> [ResolvedRecordingEditCut] {
-        let safeDuration = max(totalDuration.isFinite ? totalDuration : 0, 0.1)
-        var outputStart = 0.0
-
-        let sanitizedCuts = RecordingEditDecision.sanitisedCuts(cuts, duration: safeDuration)
-            .map { cut -> RecordingEditCut in
-                var sanitized = cut
-                if sanitized.layoutMode.requiresCamera && !hasCamera {
-                    sanitized.layoutMode = .screenFullScreen
-                }
-                sanitized.cameraFrame = sanitized.cameraFrame.clamped()
-                return sanitized
-            }
-
-        let sourceCuts: [RecordingEditCut]
-        if sanitizedCuts.isEmpty {
-            sourceCuts = [
-                RecordingEditCut(
-                    startTime: 0,
-                    endTime: safeDuration,
-                    layoutMode: hasCamera ? .screenWithCamera : .screenFullScreen,
-                    cameraFrame: .defaultCameraFrame,
-                    cameraShape: .circle
-                )
-            ]
-        } else {
-            sourceCuts = RecordingEditOrder.arranged(sanitizedCuts, by: order, cuts: sanitizedCuts)
-        }
-
-        return sourceCuts.map { cut in
-            let resolved = ResolvedRecordingEditCut(
-                cut: cut,
-                startSeconds: cut.startTime,
-                endSeconds: cut.endTime,
-                outputStartSeconds: outputStart
-            )
-            outputStart += resolved.duration
-            return resolved
-        }
+        RecordingProgramme.resolve(
+            cuts,
+            order: order,
+            totalDuration: totalDuration,
+            hasCamera: hasCamera,
+            insertions: insertions
+        ).resolvedCuts
     }
 
     private nonisolated static func overlaySample(
@@ -2638,6 +2806,7 @@ class ScreenRecorder: NSObject, ObservableObject {
         outputURL: URL,
         cuts: [RecordingEditCut]? = nil,
         cutOrder: [UUID]? = nil,
+        clips: [ResolvedSequenceClip] = [],
         audio: RecordingExportAudioOptions = RecordingExportAudioOptions(),
         isCameraOnlyTake: Bool = false,
         notes: inout [String],
@@ -2650,7 +2819,8 @@ class ScreenRecorder: NSObject, ObservableObject {
         let videoAsset = AVURLAsset(url: videoOnlyURL)
         let audioTracks = screenAsset.tracks(withMediaType: .audio)
 
-        guard !audioTracks.isEmpty,
+        // A take with no sound of its own can still lead into a clip that has some.
+        guard !audioTracks.isEmpty || !clips.isEmpty,
               let videoTrack = videoAsset.tracks(withMediaType: .video).first else {
             return false
         }
@@ -2664,6 +2834,7 @@ class ScreenRecorder: NSObject, ObservableObject {
                 outputURL: outputURL,
                 cuts: cuts,
                 cutOrder: cutOrder,
+                clips: clips,
                 audio: audio,
                 isCameraOnlyTake: isCameraOnlyTake,
                 notes: &notes,
@@ -2716,25 +2887,43 @@ class ScreenRecorder: NSObject, ObservableObject {
         outputURL: URL,
         cuts: [RecordingEditCut],
         cutOrder: [UUID]? = nil,
+        clips: [ResolvedSequenceClip] = [],
         audio: RecordingExportAudioOptions,
         isCameraOnlyTake: Bool,
         notes: inout [String],
         progress: RecordingExportPassProgress? = nil
     ) async -> Bool {
         let sourceDurationSeconds = CMTimeGetSeconds(sourceDuration)
-        let resolvedCuts = Self.resolvedEditCuts(
+        // The take's sound lands where its picture does, after any intro, and
+        // each clip's sound plays in its own place.
+        let sequence = clips.map(\.clip)
+        let programme = RecordingProgramme.resolve(
             cuts,
             order: cutOrder,
             totalDuration: sourceDurationSeconds,
-            hasCamera: true
+            hasCamera: true,
+            insertions: sequence.insertions
         )
-        guard !resolvedCuts.isEmpty else { return false }
-        let segments = resolvedCuts.map {
-            RecordingAudioSegment(
-                sourceStart: $0.startSeconds,
-                duration: $0.duration,
-                outputStart: $0.outputStartSeconds
-            )
+        guard !programme.stretches.isEmpty else { return false }
+        let segments = programme.soundSegments(clips: sequence)
+        var clipSources: [ExportSoundSource] = []
+        for (index, clip) in clips.enumerated() {
+            let tracks = (try? await clip.asset.loadTracks(withMediaType: .audio)) ?? []
+            let clipDuration = (try? await clip.asset.load(.duration))?.seconds ?? 0
+            var counts: [Int] = []
+            for track in tracks {
+                counts.append(await ExportAudioProcessor.channelCount(of: track))
+            }
+            clipSources.append(ExportSoundSource(
+                source: index + 1,
+                tracks: tracks,
+                duration: clipDuration,
+                // A clip with one sound track is its own microphone, or a video
+                // with a single mix; one with two is a screen take, with the
+                // computer's sound that noise reduction would strip.
+                reducesNoise: ExportAudioPlan.canReduceNoise(channelCounts: counts, isCameraOnly: true),
+                keepsOwnSound: clip.clip.keepsOwnSound
+            ))
         }
 
         let editedAudioURL = Self.siblingOutputURL(for: outputURL, suffix: "audio_tmp", extension: "m4a")
@@ -2748,11 +2937,14 @@ class ScreenRecorder: NSObject, ObservableObject {
         }
         let reducesNoise = audio.noiseReduction > 0
             && ExportAudioPlan.canReduceNoise(channelCounts: channelCounts, isCameraOnly: isCameraOnlyTake)
-        if audio.needsProcessing(reducingNoise: reducesNoise) {
+        // With clips, the sound is always made here: each recording is brought to
+        // the same rate and put together, which the mix below cannot do for them.
+        if audio.needsProcessing(reducingNoise: reducesNoise) || !clips.isEmpty {
             processed = await ExportAudioProcessor.process(
                 audioTracks: audioTracks,
                 segments: segments,
                 sourceDuration: sourceDurationSeconds,
+                clips: clipSources,
                 options: audio,
                 reducesNoise: reducesNoise,
                 outputURL: editedAudioURL,
@@ -2764,6 +2956,7 @@ class ScreenRecorder: NSObject, ObservableObject {
         if !mixedAudio {
             mixedAudio = await Self.exportEditedSingleMixedAudioTrack(
                 audioTracks: audioTracks,
+                clipSources: clipSources,
                 segments: segments,
                 sourceDuration: sourceDurationSeconds,
                 outputURL: editedAudioURL,
@@ -2808,9 +3001,10 @@ class ScreenRecorder: NSObject, ObservableObject {
         }
 
         let mixParameters = RecordingEditedAudio.add(
-            audioTracks,
+            sources: Self.soundTracks(of: audioTracks, clips: clipSources),
             segments: segments,
             sourceDuration: sourceDurationSeconds,
+            clipDurations: Self.clipDurations(of: clipSources),
             to: composition
         )
 
@@ -2831,8 +3025,23 @@ class ScreenRecorder: NSObject, ObservableObject {
         return await Self.runExport(exporter, progress: progress)
     }
 
+    /// The take's sound tracks as source 0 and each clip's as its own number.
+    private nonisolated static func soundTracks(
+        of audioTracks: [AVAssetTrack],
+        clips: [ExportSoundSource]
+    ) -> [Int: [AVAssetTrack]] {
+        var sources = [0: audioTracks]
+        for clip in clips { sources[clip.source] = clip.tracks }
+        return sources
+    }
+
+    private nonisolated static func clipDurations(of clips: [ExportSoundSource]) -> [Int: Double] {
+        Dictionary(clips.map { ($0.source, $0.duration) }, uniquingKeysWith: { first, _ in first })
+    }
+
     private nonisolated static func exportEditedSingleMixedAudioTrack(
         audioTracks: [AVAssetTrack],
+        clipSources: [ExportSoundSource] = [],
         segments: [RecordingAudioSegment],
         sourceDuration: Double,
         outputURL: URL,
@@ -2840,9 +3049,10 @@ class ScreenRecorder: NSObject, ObservableObject {
     ) async -> Bool {
         let composition = AVMutableComposition()
         let mixParameters = RecordingEditedAudio.add(
-            audioTracks,
+            sources: Self.soundTracks(of: audioTracks, clips: clipSources),
             segments: segments,
             sourceDuration: sourceDuration,
+            clipDurations: Self.clipDurations(of: clipSources),
             to: composition
         )
 
@@ -3202,12 +3412,29 @@ class ScreenRecorder: NSObject, ObservableObject {
                 progress: progress
             )
         case .edited(let decision):
+            // A clip that is missing would quietly take an intro or an outro out
+            // of the video, so the export does not start. This is before the
+            // record, the render and the sweep: nothing is written or moved.
+            let clipProblems = await SequenceClips.problems(in: decision, forRecordingAt: outputURL)
+            if !clipProblems.isEmpty {
+                return RecordingPostProcessingResult(
+                    finalOutputURL: outputURL,
+                    mode: mode,
+                    didExportCompositedVideo: false,
+                    didExportCameraOnlyVideo: false,
+                    movedRawArtifactCount: 0,
+                    refusal: SequenceClips.refusal(for: clipProblems)
+                )
+            }
             // Noted before rendering, so the cuts are on disk from the start.
             let record = RecordingExportRecord(
                 settings: chosenSettings,
                 cuts: decision.cuts,
                 removals: decision.removals,
                 order: decision.order,
+                images: decision.images,
+                cutaways: decision.cutaways,
+                clips: decision.clips,
                 appBuild: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
             )
             if RecordingExportHistory.begin(record, forRecordingAt: outputURL, sessionDirectory: sessionDirectory) {
@@ -3285,12 +3512,22 @@ class ScreenRecorder: NSObject, ObservableObject {
         // file as exported, which has the eye contact and the crop.
         var notes = audioNotes
         if case .edited(let decision) = mode, generatedOutputURL != nil, exportSettings.thumbnail != .none {
-            let timeMap = RecordingEditTimeMap(kept: decision.flattened().keptPieces())
+            let flat = decision.flattened()
+            let timeMap = RecordingEditTimeMap(kept: flat.keptPieces(), insertions: flat.clips.insertions)
+            // Where a picture is over the video, or another clip plays instead of
+            // the take: the automatic choice keeps clear.
+            let pictureStretches = flat.images.flatMap { image in
+                OverlayTiming.runs(forSource: image.span.start, to: image.span.end, in: timeMap.overlayPieces).map(\.output)
+            } + timeMap.clipBlocks.map { $0.outputStart...$0.outputEnd }
+            // The name caption comes in on the take's own footage, after any intro.
+            var nameCaption = exportSettings.lowerThird
+            if let first = timeMap.pieces.first { nameCaption?.startDelay += first.outputStart }
             let thumbnail = await RecordingThumbnailExporter.writeThumbnail(
                 forVideoAt: finalOutputURL,
                 thumbnail: exportSettings.thumbnail,
                 timeMap: timeMap,
-                lowerThird: exportSettings.lowerThird,
+                lowerThird: nameCaption,
+                alsoAvoiding: pictureStretches,
                 progress: progress?.handler(for: .thumbnail)
             )
             notes += thumbnail.notes

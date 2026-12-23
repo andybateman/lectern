@@ -4,12 +4,18 @@ import SwiftUI
 struct RecordingEditorTimeline: View {
     @ObservedObject private var interfaceLanguage = InterfaceLanguageSettings.shared
     @ObservedObject var session: RecordingEditSession
+    /// Called when a video was brought in as a take, so the takes list reads again.
+    var onLibraryChange: () -> Void = {}
 
     private let trackHeaderWidth: CGFloat = 128
     private let horizontalPadding: CGFloat = 12
     private let rulerHeight: CGFloat = 30
     private let trackHeight: CGFloat = 82
     private let soundHeight: CGFloat = 36
+    /// The pictures over the video, below the sound lane.
+    private let imagesHeight: CGFloat = 36
+    /// The cutaways, below the pictures.
+    private let cutawaysHeight: CGFloat = 36
     private let minimumPixelsPerSecond: CGFloat = 4
     private let defaultPixelsPerSecond: CGFloat = 56
     private let maximumPixelsPerSecond: CGFloat = 260
@@ -17,18 +23,22 @@ struct RecordingEditorTimeline: View {
     private let playheadAnchorID = "recordingTimelinePlayheadAnchor"
 
     @State private var pixelsPerSecond: CGFloat = 48
+    @State private var isAddingCutaway = false
     @State private var lastTimelineViewportWidth: CGFloat = 0
     @State private var isPlayheadSelected = false
     /// Where the playhead was, in export time, when a drag of it began.
     @State private var playheadDragBaseTime: Double?
     /// A cut being dragged to another place, and how far, in points.
     @State private var movingCut: (id: UUID, shift: CGFloat)?
+    /// A clip being dragged to another place, and how far, in points.
+    @State private var movingClip: (id: UUID, shift: CGFloat)?
 
     private let blockTop: CGFloat = 17
 
-    /// The ruler, the cuts and the sound.
+    /// The ruler, the cuts, the sound and the rows of pictures below it. The
+    /// scrub tracking above covers only the first three.
     private var tracksHeight: CGFloat {
-        rulerHeight + trackHeight + soundHeight
+        rulerHeight + trackHeight + soundHeight + imagesHeight + cutawaysHeight
     }
 
     private func t(_ english: String) -> String {
@@ -79,7 +89,8 @@ struct RecordingEditorTimeline: View {
                 .zIndex(1)
 
             GeometryReader { geometry in
-                let duration = max(session.duration, 0.1)
+                // Clips can make the export longer than the recording.
+                let duration = max(session.duration, session.timeMap.outputDuration, 0.1)
                 let viewportWidth = max(geometry.size.width - trackHeaderWidth - horizontalPadding * 2, 1)
                 let desiredContentWidth = max(viewportWidth, CGFloat(duration) * pixelsPerSecond)
                 let contentWidth = min(desiredContentWidth, max(viewportWidth, maximumContentWidth))
@@ -110,6 +121,22 @@ struct RecordingEditorTimeline: View {
                                     soundLane(width: contentWidth, pixelsPerSecond: effectivePixelsPerSecond)
                                         .offset(y: rulerHeight + trackHeight)
 
+                                    RecordingTimelineImagesRow(
+                                        session: session,
+                                        width: contentWidth,
+                                        pixelsPerSecond: effectivePixelsPerSecond,
+                                        height: imagesHeight
+                                    )
+                                    .offset(y: rulerHeight + trackHeight + soundHeight)
+
+                                    RecordingTimelineCutawaysRow(
+                                        session: session,
+                                        width: contentWidth,
+                                        pixelsPerSecond: effectivePixelsPerSecond,
+                                        height: cutawaysHeight
+                                    )
+                                    .offset(y: rulerHeight + trackHeight + soundHeight + imagesHeight)
+
                                     rangeHighlight(height: tracksHeight, pixelsPerSecond: effectivePixelsPerSecond)
 
                                     playhead(height: tracksHeight, pixelsPerSecond: effectivePixelsPerSecond)
@@ -124,6 +151,11 @@ struct RecordingEditorTimeline: View {
                                             (
                                                 CGFloat(block.outputStart) * effectivePixelsPerSecond,
                                                 RecordingTimelineCutSegment.hitWidth(CGFloat(block.duration) * effectivePixelsPerSecond)
+                                            )
+                                        } + session.clipBlocks.map { clip in
+                                            (
+                                                CGFloat(clip.outputStart) * effectivePixelsPerSecond,
+                                                RecordingTimelineClipBlock.hitWidth(CGFloat(clip.duration) * effectivePixelsPerSecond)
                                             )
                                         },
                                         notchPositions: session.timeMap.joins.map {
@@ -348,7 +380,7 @@ struct RecordingEditorTimeline: View {
     }
 
     private func zoomToFit() {
-        let duration = max(session.duration, 0.1)
+        let duration = max(session.duration, session.timeMap.outputDuration, 0.1)
         let viewportWidth = max(lastTimelineViewportWidth, 1)
         pixelsPerSecond = clampedPixelsPerSecond(viewportWidth / CGFloat(duration))
     }
@@ -412,6 +444,70 @@ struct RecordingEditorTimeline: View {
             .frame(height: soundHeight)
             .background(Color.primary.opacity(0.02))
             .help(t(soundHelp))
+
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(Color.orange)
+                    .frame(width: 8, height: 8)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(t("Pictures"))
+                        .font(.system(size: 10, weight: .bold))
+                        .textCase(.uppercase)
+                    Text("\(session.edit.images.count)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+
+                Spacer(minLength: 0)
+
+                Button {
+                    session.chooseImageToAdd()
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.borderless)
+                .help(t("Add a picture over the video, from the playhead"))
+            }
+            .padding(.horizontal, 10)
+            .frame(height: imagesHeight)
+            .background(Color.primary.opacity(0.015))
+
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(Color.purple)
+                    .frame(width: 8, height: 8)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(t("Cutaways"))
+                        .font(.system(size: 10, weight: .bold))
+                        .textCase(.uppercase)
+                    Text("\(session.edit.cutaways.count)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+
+                Spacer(minLength: 0)
+
+                Button {
+                    isAddingCutaway = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.borderless)
+                .help(t("Add another take's picture over this one, from the playhead"))
+                .popover(isPresented: $isAddingCutaway, arrowEdge: .trailing) {
+                    RecordingCutawayClipPicker(session: session, onLibraryChange: onLibraryChange) { source in
+                        isAddingCutaway = false
+                        session.addCutaway(source)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: cutawaysHeight)
+            .background(Color.primary.opacity(0.01))
         }
         .overlay(alignment: .trailing) {
             Rectangle()
@@ -584,6 +680,26 @@ struct RecordingEditorTimeline: View {
                     canMove: session.canMoveCut
                 )
                 .offset(x: CGFloat(block.outputStart) * pixelsPerSecond, y: blockTop)
+            }
+
+            // Clips played in sequence take their own time between the cuts.
+            ForEach(session.clipBlocks) { clip in
+                let shift = movingClip?.id == clip.id ? (movingClip?.shift ?? 0) : 0
+                RecordingTimelineClipBlock(
+                    block: clip,
+                    width: CGFloat(clip.duration) * pixelsPerSecond,
+                    onSelect: {
+                        isPlayheadSelected = false
+                        session.selectClip(clip.id)
+                    },
+                    onMove: { movingClip = (clip.id, $0) },
+                    onMoveEnd: { moved in
+                        movingClip = nil
+                        session.moveClip(clip.id, toNearestJoinTo: clip.outputStart + Double(moved / pixelsPerSecond))
+                    }
+                )
+                .opacity(shift == 0 ? 1 : 0.7)
+                .offset(x: CGFloat(clip.outputStart) * pixelsPerSecond + shift, y: blockTop)
             }
 
             ForEach(session.timeMap.joins, id: \.outputTime) { join in

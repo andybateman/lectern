@@ -5,6 +5,7 @@
 //  The export choices, shared by the editor and the Re-export sheet.
 //
 
+import AppKit
 import SwiftUI
 
 struct RecordingExportOptionsView: View {
@@ -18,10 +19,13 @@ struct RecordingExportOptionsView: View {
     /// The time of the recording the playhead is at, where there is a playhead
     /// to take the thumbnail from. Nil in the Re-export sheet.
     var currentFrameTime: (() -> Double)?
+    /// The edit has clips played in sequence, so the logo can be asked to show over them.
+    var hasClipsInSequence = false
 
     /// Watched so that a name chosen in Settings shows here straight away.
     @AppStorage(LowerThirdPreferences.nameKey) private var captionName = ""
     @State private var eyeContact: GazeAvailability?
+    @State private var logoPresets: [LogoPreset] = []
     @State private var scriptHasChinese = false
     @ObservedObject private var speechModel = CaptionSpeechModelDownloader.shared
     @AppStorage(CaptionSpeechEngineChoice.preferenceKey) private var captionEngine = CaptionSpeechEngineChoice.automatic
@@ -63,6 +67,8 @@ struct RecordingExportOptionsView: View {
             eyeContactRow
 
             nameCaptionRow
+
+            logoRow
 
             thumbnailRow
 
@@ -378,6 +384,80 @@ struct RecordingExportOptionsView: View {
         Binding(
             get: { settings.lowerThird != nil },
             set: { settings.lowerThird = $0 ? LowerThirdPreferences.configuration() : nil }
+        )
+    }
+
+    private var logoRow: some View {
+        let choice = settings.logo
+        let isMissing = choice.map { choice in !logoPresets.contains { $0.id == choice.presetID } } ?? false
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Label(t("Logo"), systemImage: "photo.badge.plus")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Picker(t("Logo"), selection: logoBinding) {
+                    Text(t("None")).tag("")
+                    ForEach(logoPresets) { preset in
+                        Text(preset.name).tag(preset.id)
+                    }
+                    if let choice, isMissing {
+                        Text(t("\(choice.name) (missing)")).tag(choice.presetID)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(maxWidth: 140)
+            }
+
+            if choice != nil, hasClipsInSequence {
+                Toggle(t("Show over added clips"), isOn: showsOverClipsBinding)
+                    .font(.caption2)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.mini)
+                    .help(t("An intro or an outro usually has its own mark, so the logo is left off them unless you tick this."))
+            }
+
+            if logoPresets.isEmpty && choice == nil {
+                Text(t("Add a logo in Settings > Export."))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            } else if isMissing {
+                Text(t("This logo is no longer in Settings, so the export has none."))
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            }
+        }
+        .onAppear { logoPresets = LogoLibrary().presets }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            logoPresets = LogoLibrary().presets
+        }
+        .help(t("Logo: a picture in a corner of the whole video, clear of the captions and the name caption. Remembered between exports."))
+    }
+
+    private var showsOverClipsBinding: Binding<Bool> {
+        Binding(
+            get: { settings.logo?.showsOverClips ?? false },
+            set: { settings.logo?.showsOverClips = $0 }
+        )
+    }
+
+    private var logoBinding: Binding<String> {
+        Binding(
+            get: { settings.logo?.presetID ?? "" },
+            set: { id in
+                if let preset = logoPresets.first(where: { $0.id == id }) {
+                    // Another logo keeps the choice about the clips.
+                    settings.logo = LogoChoice(
+                        presetID: preset.id,
+                        name: preset.name,
+                        showsOverClips: settings.logo?.showsOverClips ?? false
+                    )
+                } else if id.isEmpty {
+                    settings.logo = nil
+                }
+            }
         )
     }
 

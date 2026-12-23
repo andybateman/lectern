@@ -62,6 +62,13 @@ extension RecordingController {
         RecordingCaptionScript.save(script, forRecordingAt: recordingState.outputURL)
     }
 
+    /// Keeps where the typed fill-in words sit, which the coaching card reads
+    /// for its rows about the name. Nothing is written without one.
+    func saveFillInsForCoaching(_ fills: CoachingFills?) {
+        guard recordingState.isRecording, let fills else { return }
+        fills.write(forRecordingAt: recordingState.outputURL)
+    }
+
     /// Keeps the title of the page being recorded, which names the copy made
     /// when the take is exported. Call once the recording has started.
     func savePageTitleForExport(_ title: String) {

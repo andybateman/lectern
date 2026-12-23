@@ -51,7 +51,7 @@ nonisolated enum TeleprompterFillIns {
 
     /// A value as one line of plain words: no brackets, which would make it a
     /// placeholder again, and no line break marks.
-    private static func cleaned(_ value: String) -> String {
+    static func cleaned(_ value: String) -> String {
         value
             .filter { $0 != "[" && $0 != "]" && !TeleprompterLineBreak.markers.contains($0) }
             .split(whereSeparator: \.isWhitespace)

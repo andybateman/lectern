@@ -53,6 +53,12 @@ final class RecordingController: ObservableObject {
     @Published private(set) var recordingLibraryChangeID = UUID()
     @Published private(set) var lastOutputURL: URL?
     @Published var lastError: String?
+    /// A practice run's recording once it has stopped. Kept apart from
+    /// `pendingCapturedRecording`, so that Review never opens for a run and
+    /// nothing that deletes a pending take can reach it. Not published.
+    private(set) var pendingPracticeRecording: CapturedRecordingOutput?
+    /// What Record had before a practice run, while one is under way.
+    private var practiceOutput = PracticeOutputGuard<RecordingMode>()
 
     var cameraManager: CameraManager {
         screenRecorder.getCameraManager()
@@ -327,22 +333,84 @@ final class RecordingController: ObservableObject {
             }
 
             do {
-                pendingCapturedRecording = try await screenRecorder.stopRecording()
-                    ?? capturedRecordingOutput(for: expectedOutputURL)
+                let stopped = try await screenRecorder.stopRecording()
+                keepStoppedRecording(stopped ?? capturedRecordingOutput(for: expectedOutputURL))
             } catch {
                 lastError = error.localizedDescription
-                pendingCapturedRecording = capturedRecordingOutput(for: expectedOutputURL)
+                keepStoppedRecording(capturedRecordingOutput(for: expectedOutputURL))
             }
 
             recordingState.stopRecording()
             isRecording = false
             isStopping = false
+            // A practice run gives the recorder back to Record before anything else hears it stopped.
+            endPracticeRun()
             runStopCompletionsIfNeeded()
         }
     }
 
     private func capturedRecordingOutput(for outputURL: URL) -> CapturedRecordingOutput? {
         CapturedRecordingOutput(discovering: outputURL)
+    }
+
+    /// Where a recording that has just stopped waits: for Review, or, for a practice run, apart from it.
+    private func keepStoppedRecording(_ output: CapturedRecordingOutput?) {
+        if practiceOutput.isActive {
+            pendingPracticeRecording = output
+        } else {
+            pendingCapturedRecording = output
+        }
+    }
+
+    // MARK: - Practice
+
+    var isPracticeRun: Bool {
+        practiceOutput.isActive
+    }
+
+    /// Records the camera for a practice run into `directory`, in a folder named
+    /// `sessionName`, whatever the screen source is. Nothing of Record is changed
+    /// for good: the output folder, the session name and the mode it had are kept
+    /// and put back when the run stops, fails to start or is given up.
+    func recordPractice(into directory: URL, sessionName: String, completion: @escaping (Bool) -> Void) {
+        guard !practiceOutput.isActive, !isRecording, !isStarting, !isStopping,
+              !recordingState.isRecording, !screenRecorder.isRecording
+        else {
+            completion(false)
+            return
+        }
+        lastError = nil
+        pendingPracticeRecording = nil
+        _ = practiceOutput.begin(
+            directory: recordingState.outputDirectory,
+            sessionName: recordingState.outputSessionName,
+            mode: recordingState.recordingMode
+        )
+        recordingState.outputDirectory = directory
+        recordingState.outputSessionName = sessionName
+        recordingState.recordingMode = .cameraOnly
+        beginPreparedRecording { [weak self] started in
+            // A run that never started gives the recorder back at once.
+            if !started { self?.endPracticeRun() }
+            completion(started)
+        }
+    }
+
+    /// The practice run's recording, once it has stopped, and none after that.
+    /// Also gives the recorder back to Record if the run has not yet (a run
+    /// given up before it stopped cleanly). Never touches `pendingCapturedRecording`.
+    func takePendingPracticeRecording() -> CapturedRecordingOutput? {
+        endPracticeRun()
+        defer { pendingPracticeRecording = nil }
+        return pendingPracticeRecording
+    }
+
+    /// Puts back what Record had. Harmless if no run is active, and if called twice.
+    private func endPracticeRun() {
+        guard let saved = practiceOutput.end() else { return }
+        recordingState.outputDirectory = saved.directory
+        recordingState.outputSessionName = saved.sessionName
+        recordingState.recordingMode = saved.mode
     }
 
     func renderPendingCapturedRecording(
@@ -426,6 +494,11 @@ final class RecordingController: ObservableObject {
             exportProgress.state = RecordingExportProgressState()
             isExporting = false
             exportStatusText = nil
+            // A clip that cannot be played stops the export before anything is made.
+            if let refusal = result.refusal {
+                lastError = refusal
+                return
+            }
             lastOutputURL = result.finalOutputURL
             recordingLibraryChangeID = UUID()
             revealRecordingInFinder(result.namedCopyURL ?? result.finalOutputURL)

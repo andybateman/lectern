@@ -212,14 +212,20 @@ private struct PermissionStatusBlock: View {
     let isGranted: Bool
     var detail: String? = nil
 
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(isGranted ? .green : Color.accentColor)
-                .frame(width: 30, height: 30)
+    private let iconWidth: CGFloat = 30
+    private let spacing: CGFloat = 12
 
-            VStack(alignment: .leading, spacing: 6) {
+    var body: some View {
+        // The icon, the title and the status share one row, centred on each
+        // other, so a title that wraps beside a button cannot push the icon
+        // away from it. The detail line sits beneath, in line with the title.
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: spacing) {
+                Image(systemName: systemImage)
+                    .font(.title3)
+                    .foregroundStyle(isGranted ? .green : Color.accentColor)
+                    .frame(width: iconWidth, height: 30)
+
                 HStack(spacing: 8) {
                     Text(title)
                         .font(.callout)
@@ -230,15 +236,16 @@ private struct PermissionStatusBlock: View {
                         .foregroundStyle(isGranted ? .green : .secondary)
                         .labelStyle(.titleAndIcon)
                 }
+            }
 
-                if let detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, iconWidth + spacing)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

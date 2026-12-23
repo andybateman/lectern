@@ -12,15 +12,29 @@ import Foundation
 
 /// A stretch of the recording and where it lands in the export, in seconds.
 nonisolated struct RecordingAudioSegment: Equatable, Sendable {
+    /// Which recording it is of: 0 is the take being edited, and each clip added
+    /// to the edit is another number.
+    var source = 0
     var sourceStart: Double
     var duration: Double
     var outputStart: Double
 
+    init(source: Int = 0, sourceStart: Double, duration: Double, outputStart: Double) {
+        self.source = source
+        self.sourceStart = sourceStart
+        self.duration = duration
+        self.outputStart = outputStart
+    }
+
     var sourceEnd: Double { sourceStart + duration }
 
-    /// Whether footage is left out between this and the next.
+    /// Whether footage is left out between this and the next. Another recording
+    /// is always a skip.
     func isFollowedByASkip(to next: RecordingAudioSegment) -> Bool {
-        abs(next.sourceStart - sourceEnd) > 0.001
+        source != next.source
+            || abs(next.sourceStart - sourceEnd) > 0.001
+            // A clip put between two stretches that follow on in the recording.
+            || abs(next.outputStart - (outputStart + duration)) > 0.001
     }
 
     /// A sample of the recorder's sound. Times are rounded to the nearest one:
@@ -74,8 +88,14 @@ nonisolated enum RecordingJoinFades {
     /// out before the first or after the last counts as a cut too. No fade is
     /// longer than half of its stretch, and none overlaps another.
     ///
-    /// - Parameter sourceDuration: Of the recording, or nil if not known.
-    static func ramps(for segments: [RecordingAudioSegment], sourceDuration: Double? = nil) -> [Ramp] {
+    /// - Parameters:
+    ///   - sourceDuration: Of the recording, or nil if not known.
+    ///   - clipDurations: Of each clip's recording, by source number, where known.
+    static func ramps(
+        for segments: [RecordingAudioSegment],
+        sourceDuration: Double? = nil,
+        clipDurations: [Int: Double] = [:]
+    ) -> [Ramp] {
         let segments = RecordingAudioSegment.joiningContiguous(segments)
         var ramps: [Ramp] = []
         var reached = CMTime.zero
@@ -90,8 +110,9 @@ nonisolated enum RecordingJoinFades {
         for (index, segment) in segments.enumerated() {
             // Joined above, so there is a skip between any two that are left.
             let skippedBefore = index > 0 || segment.sourceStart > 0.001
+            let recordingLength = segment.source == 0 ? sourceDuration : clipDurations[segment.source]
             let skippedAfter = index + 1 < segments.count
-                || (sourceDuration.map { segment.sourceEnd < $0 - tailTolerance } ?? false)
+                || (recordingLength.map { segment.sourceEnd < $0 - tailTolerance } ?? false)
             guard skippedBefore || skippedAfter else { continue }
 
             let range = segment.outputRange
@@ -128,38 +149,66 @@ nonisolated enum RecordingEditedAudio {
         sourceDuration: Double?,
         to composition: AVMutableComposition
     ) -> [AVMutableAudioMixInputParameters] {
-        let ramps = RecordingJoinFades.ramps(for: segments, sourceDuration: sourceDuration)
+        add(sources: [0: audioTracks], segments: segments, sourceDuration: sourceDuration, to: composition)
+    }
 
-        return audioTracks.enumerated().compactMap { index, audioTrack in
-            guard let track = composition.addMutableTrack(
-                withMediaType: .audio,
-                preferredTrackID: kCMPersistentTrackID_Invalid
-            ) else {
-                return nil
-            }
+    /// Adds the sound tracks of the take and of the clips added to it, each
+    /// cut to its own segments, with the fades at every join between them.
+    ///
+    /// - Parameters:
+    ///   - sources: Each recording's sound tracks, by the number its segments
+    ///     carry. 0 is the take.
+    ///   - clipDurations: The length of each clip's recording, so that the end
+    ///     of a clip that stops short of it is faded.
+    ///   - only: Adds the tracks of this source alone, with the fades the whole
+    ///     programme has, so that each can be made apart and put back together.
+    static func add(
+        sources: [Int: [AVAssetTrack]],
+        segments: [RecordingAudioSegment],
+        sourceDuration: Double?,
+        clipDurations: [Int: Double] = [:],
+        only: Int? = nil,
+        to composition: AVMutableComposition
+    ) -> [AVMutableAudioMixInputParameters] {
+        let ramps = RecordingJoinFades.ramps(for: segments, sourceDuration: sourceDuration, clipDurations: clipDurations)
+        let joined = RecordingAudioSegment.joiningContiguous(segments)
 
-            for segment in RecordingAudioSegment.joiningContiguous(segments) {
-                do {
-                    try track.insertTimeRange(segment.sourceRange, of: audioTrack, at: segment.outputTime)
-                } catch {
-                    print("⚠️  Failed to insert edited audio segment: \(error.localizedDescription)")
+        var parameters: [AVMutableAudioMixInputParameters] = []
+        for source in sources.keys.sorted() where only.map({ $0 == source }) ?? true {
+            let audioTracks = sources[source] ?? []
+            let mine = joined.filter { $0.source == source }
+            for (index, audioTrack) in audioTracks.enumerated() {
+                guard let track = composition.addMutableTrack(
+                    withMediaType: .audio,
+                    preferredTrackID: kCMPersistentTrackID_Invalid
+                ) else {
+                    continue
                 }
-            }
 
-            let level = volume(forTrackAt: index, of: audioTracks.count)
-            let parameters = AVMutableAudioMixInputParameters(track: track)
-            // A fade in at the very start sets the level itself.
-            if !(ramps.first.map { $0.rises && $0.range.start == .zero } ?? false) {
-                parameters.setVolume(level, at: .zero)
+                for segment in mine {
+                    do {
+                        try track.insertTimeRange(segment.sourceRange, of: audioTrack, at: segment.outputTime)
+                    } catch {
+                        print("⚠️  Failed to insert edited audio segment: \(error.localizedDescription)")
+                    }
+                }
+
+                let level = volume(forTrackAt: index, of: audioTracks.count)
+                let input = AVMutableAudioMixInputParameters(track: track)
+                // A fade in at the very start sets the level itself.
+                if !(ramps.first.map { $0.rises && $0.range.start == .zero } ?? false) {
+                    input.setVolume(level, at: .zero)
+                }
+                for ramp in ramps {
+                    input.setVolumeRamp(
+                        fromStartVolume: ramp.rises ? 0 : level,
+                        toEndVolume: ramp.rises ? level : 0,
+                        timeRange: ramp.range
+                    )
+                }
+                parameters.append(input)
             }
-            for ramp in ramps {
-                parameters.setVolumeRamp(
-                    fromStartVolume: ramp.rises ? 0 : level,
-                    toEndVolume: ramp.rises ? level : 0,
-                    timeRange: ramp.range
-                )
-            }
-            return parameters
         }
+        return parameters
     }
 }

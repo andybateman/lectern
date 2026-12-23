@@ -63,7 +63,10 @@ nonisolated extension RecordingEditDecision {
         RecordingEditDecision(
             cuts: Self.numberedCuts(cuts),
             removals: removals,
-            order: RecordingEditOrder.normalised(order, cuts: cuts)
+            order: RecordingEditOrder.normalised(order, cuts: cuts),
+            images: images,
+            cutaways: cutaways,
+            clips: clips
         )
     }
 
@@ -119,7 +122,7 @@ nonisolated extension RecordingEditDecision {
         var pieces = keptPieces(minimumKeptDuration: minimumKeptDuration)
         guard !pieces.isEmpty else {
             print("⚠️  The removals leave nothing, so the cuts are used as they are")
-            return RecordingEditDecision(cuts: cuts)
+            return RecordingEditDecision(cuts: cuts, images: images, cutaways: cutaways, clips: clips)
         }
 
         var seen = Set<UUID>()
@@ -128,7 +131,13 @@ nonisolated extension RecordingEditDecision {
         }
         // Only a list that differs from the order of the recording is kept.
         let inRecordingOrder = zip(pieces, pieces.dropFirst()).allSatisfy { $0.startTime <= $1.startTime }
-        return RecordingEditDecision(cuts: pieces, order: inRecordingOrder ? nil : pieces.map(\.id))
+        return RecordingEditDecision(
+            cuts: pieces,
+            order: inRecordingOrder ? nil : pieces.map(\.id),
+            images: images,
+            cutaways: cutaways,
+            clips: clips
+        )
     }
 
     /// Removals that are on, joined where they overlap or nearly touch.
@@ -175,22 +184,46 @@ nonisolated struct RecordingEditTimeMap: Equatable, Sendable {
         var leftOut: Double { isReordered ? 0 : max(0, sourceEnd - sourceStart) }
     }
 
+    /// A clip added to the edit, where it plays in the export.
+    nonisolated struct ClipBlock: Equatable, Sendable {
+        let id: UUID
+        let outputStart: Double
+        let duration: Double
+
+        var outputEnd: Double { outputStart + duration }
+    }
+
     /// A join this short in the source plays straight through.
     static let skipTolerance = 0.001
 
     let pieces: [Piece]
+    /// Clips added before, between and after the pieces, in play order.
+    let clipBlocks: [ClipBlock]
 
-    /// - Parameter kept: What `keptPieces` returned.
-    init(kept: [RecordingEditCut]) {
-        var outputStart = 0.0
-        pieces = kept.map { cut in
-            defer { outputStart += cut.duration }
-            return Piece(cut: cut, outputStart: outputStart)
+    /// - Parameters:
+    ///   - kept: What `keptPieces` returned.
+    ///   - insertions: The clips, which push what follows them later. A clip in
+    ///     the middle of a piece splits the piece in two.
+    init(kept: [RecordingEditCut], insertions: [RecordingProgramme.Insertion] = []) {
+        self.init(programme: RecordingProgramme.make(kept: kept, insertions: insertions))
+    }
+
+    init(programme: RecordingProgramme) {
+        pieces = programme.stretches.map { Piece(cut: $0.cut, outputStart: $0.outputStart) }
+        clipBlocks = programme.clips.map {
+            ClipBlock(id: $0.insertion.id, outputStart: $0.outputStart, duration: $0.insertion.duration)
         }
     }
 
+    /// Of the pieces and the clips.
     var outputDuration: Double {
-        pieces.last?.outputEnd ?? 0
+        max(pieces.last?.outputEnd ?? 0, clipBlocks.last?.outputEnd ?? 0)
+    }
+
+    /// The clip playing at a time of the export, if one is. Where two touch,
+    /// the later one.
+    func clipBlock(atOutput time: Double) -> ClipBlock? {
+        clipBlocks.last { time >= $0.outputStart - 0.000_001 && time < $0.outputEnd - 0.000_001 }
     }
 
     var joins: [Join] {
@@ -219,9 +252,17 @@ nonisolated struct RecordingEditTimeMap: Equatable, Sendable {
         joins.first { $0.isReordered && $0.outputTime > time + Self.skipTolerance }?.outputTime ?? outputDuration
     }
 
-    /// Where pieces begin and end, in output time: splits as well as joins.
+    /// Where pieces and clips begin and end, in output time: splits as well as joins.
     var edges: [Double] {
-        pieces.map(\.outputStart) + (pieces.isEmpty ? [] : [outputDuration])
+        guard !clipBlocks.isEmpty else {
+            return pieces.map(\.outputStart) + (pieces.isEmpty ? [] : [outputDuration])
+        }
+        let all = pieces.map(\.outputStart) + clipBlocks.flatMap { [$0.outputStart, $0.outputEnd] } + [outputDuration]
+        var result: [Double] = []
+        for edge in all.sorted() where result.last.map({ edge - $0 > 0.000_001 }) ?? true {
+            result.append(edge)
+        }
+        return result
     }
 
     /// The piece showing at a source time. Where two touch, the later one; the
@@ -258,6 +299,8 @@ nonisolated struct RecordingEditTimeMap: Equatable, Sendable {
         guard let first = pieces.first, let last = pieces.last else { return 0 }
         if time <= 0 { return first.sourceStart }
         if time >= outputDuration { return last.sourceEnd }
+        // Before the first piece, where a clip comes first.
+        if time < first.outputStart { return first.sourceStart }
 
         let piece = preferringEarlier
             ? pieces.first { time <= $0.outputEnd + 0.000_001 }

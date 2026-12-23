@@ -114,3 +114,55 @@ func testEditPreviewOfMovedCuts() async throws {
         "Laid in play order: \(mappings.map { [$0.source.start.seconds, $0.target.start.seconds] })"
     )
 }
+
+/// A clip played in sequence leaves a gap in the picture, and the export is as
+/// long as it with the last of them.
+@MainActor
+func testEditPreviewLeavesRoomForClips() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("LecternPreviewClips-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    func near(_ time: CMTime, _ seconds: Double) -> Bool {
+        abs(time.seconds - seconds) < 0.002
+    }
+
+    let cut = RecordingEditCut(
+        startTime: 0, endTime: 6, layoutMode: .screenFullScreen,
+        cameraFrame: .defaultCameraFrame, cameraShape: .circle
+    )
+    let source = RecordingClipSource(folder: "Other", file: "other.mov", label: "Other", length: 6)
+    let clips = [
+        RecordingSequenceClip(source: source, position: .start, clipEnd: 2),
+        RecordingSequenceClip(source: source, position: .before(3), clipEnd: 1),
+        RecordingSequenceClip(source: source, position: .end, clipEnd: 1.5)
+    ]
+    let programme = RecordingProgramme.make(kept: [cut], insertions: clips.insertions)
+    let segments = programme.soundSegments(clips: clips)
+    try expect(near(CMTime(seconds: programme.outputDuration, preferredTimescale: 600), 10.5), "The export is 10.5 s")
+
+    let full = directory.appendingPathComponent("screen.mov")
+    try await writeMovie(seconds: 6, to: full)
+    let take = AVURLAsset(url: full)
+
+    // Without the length of the export, it ends with the take.
+    let short = RecordingEditPreview.item(of: take, segments: segments, sourceDuration: 6)
+    try expect(near(short.composition.duration, 9), "Ends with the take: \(short.composition.duration.seconds)")
+
+    let screen = RecordingEditPreview.item(of: take, segments: segments, sourceDuration: 6, outputDuration: programme.outputDuration)
+    let track = screen.composition.tracks(withMediaType: .video)[0]
+    try expect(near(screen.composition.duration, 10.5), "With the outro as well: \(screen.composition.duration.seconds)")
+    let held = track.segments.filter { !$0.isEmpty }.map(\.timeMapping)
+    try expect(
+        held.count == 3 && near(held[0].source.start, 0) && near(held[0].target.start, 2) && near(held[0].target.duration, 3)
+            && near(held[1].source.start, 3) && near(held[1].target.start, 6)
+            && near(held[2].target.start, 9) && near(held[2].target.duration, 1.5),
+        "The take in two halves, with the clips' places left empty, and the end held for the outro: \(held.map { [$0.source.start.seconds, $0.target.start.seconds, $0.target.duration.seconds] })"
+    )
+
+    // The camera lines up with it.
+    let camera = AVMutableComposition()
+    RecordingEditPreview.addPicture(of: take, segments: segments.filter { $0.source == 0 }, to: camera)
+    let cameraHeld = camera.tracks(withMediaType: .video)[0].segments.filter { !$0.isEmpty }.map(\.timeMapping)
+    try expect(cameraHeld.count == 2 && near(cameraHeld[1].target.start, 6), "The camera has the same places")
+}

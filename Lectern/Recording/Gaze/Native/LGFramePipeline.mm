@@ -1,7 +1,8 @@
 // From albond/locked-gaze (https://github.com/albond/locked-gaze), Native/LGFramePipeline.mm,
 // commit 274f4e4744fc30005f471c44f626dbcc4ccdc5aa.
 // MIT License, Copyright (c) 2026 albond. See Notices/LockedGaze-LICENSE.txt.
-// Changes: none (this comment only).
+// Changes: adds LGGazeMeasurement and -measureGazeForPixelBuffer:error: at the end of the file, a copy of
+// -process: as far as the encoder with no decoder and no compositing. Nothing else is edited.
 
 #import "LGFramePipeline.h"
 // OpenCV's own header comments set off clang's documentation warnings.
@@ -217,6 +218,21 @@ void restore(Mat &frame,const Mat &patch,const vector<float>&decoded,const vecto
 struct State {bool tracking=false,visible=true;int visibilityCount=0;cv::Size size;Points previous;OneEuro filter;BoxState boxes;FeatureState features;};
 }
 
+@interface LGGazeMeasurement ()
+@property(nonatomic) NSString *status;
+@property(nonatomic) NSString *reason;
+@property(nonatomic) BOOL faceFound;
+@property(nonatomic) BOOL hasHead;
+@property(nonatomic) double headPitch;
+@property(nonatomic) double headYaw;
+@property(nonatomic) double eyePitch;
+@property(nonatomic) double eyeYaw;
+@property(nonatomic) BOOL blink;
+@end
+@implementation LGGazeMeasurement
+- (instancetype)init {if((self=[super init])){_status=@"bypass";_reason=@"";}return self;}
+@end
+
 @implementation LGTensorBuffer
 - (instancetype)initWithPointer:(void *)pointer count:(NSUInteger)count {if((self=[super init])){_pointer=pointer;_count=count;}return self;}
 @end
@@ -332,5 +348,83 @@ struct State {bool tracking=false,visible=true;int visibilityCount=0;cv::Size si
         if(error)*error=[NSError errorWithDomain:@"LockedGaze" code:2 userInfo:@{NSLocalizedDescriptionKey:_lastReason}];
     }
     CVPixelBufferUnlockBaseAddress(output,0);CVPixelBufferUnlockBaseAddress(input,kCVPixelBufferLock_ReadOnly);return success;
+}
+
+// Added for Lectern. The same steps as -process: up to the encoder, to read where the speaker looks. It
+// has no decoder call, no compositing and no output buffer, and never writes to the frame.
+- (void)measureFrame:(Mat)frame into:(LGGazeMeasurement *)m {
+    if(_state->size!=frame.size()){_state=std::make_unique<State>();_state->size=frame.size();}
+    auto &s=*_state;
+    auto bypass=[&](NSString*reason){m.reason=reason;};
+    cv::Rect crop;
+    if(!s.tracking){
+        auto input=letterbox(frame,368,208);auto feed=nchw(input.image);vector<float>bbox(4*13*23),coverage(13*23);
+        [self infer:@"face" inputs:{{"input",&feed}} outputs:{{"output_bbox",&bbox},{"output_cov/Sigmoid",&coverage}}];
+        vector<Rect2f>rects;vector<float>weights;
+        for(int y=0;y<13;y++)for(int x=0;x<23;x++)if(coverage[y*23+x]>=.1f && rects.size()<200){
+            int i=y*23+x;float x0=x*16+.5f-bbox[i]*35,y0=y*16+.5f-bbox[299+i]*35,x1=x*16+.5f+bbox[598+i]*35,y1=y*16+.5f+bbox[897+i]*35;
+            if(x1>x0&&y1>y0){rects.emplace_back(x0,y0,x1-x0,y1-y0);weights.push_back(coverage[i]);}
+        }
+        vector<bool>visited(rects.size());vector<Rect2f>clusters;
+        for(size_t seed=0;seed<rects.size();seed++)if(!visited[seed]){
+            Vec4d sum(0,0,0,0);double total=0;
+            for(size_t j=0;j<rects.size();j++)if(!visited[j]){
+                float overlap=(rects[seed]&rects[j]).area(),distance=1-overlap/std::max(rects[seed].area()+rects[j].area()-overlap,1e-20f);
+                if(j==seed||distance<.45f){visited[j]=true;auto r=rects[j];sum+=Vec4d(r.x,r.y,r.width,r.height)*weights[j];total+=weights[j];}
+            }
+            if(total>0){sum/=total;clusters.emplace_back(float(sum[0]),float(sum[1]),float(sum[2]),float(sum[3]));}
+        }
+        if(clusters.empty()){bypass(@"no_face");return;}
+        size_t selected=0;double best=s.boxes.hasPrevious?INFINITY:-INFINITY;
+        auto t=input.transform;
+        Point2f old((s.boxes.previous.x+s.boxes.previous.width*.5f)*t[0]+t[1],(s.boxes.previous.y+s.boxes.previous.height*.5f)*t[2]+t[3]);
+        for(size_t i=0;i<clusters.size();i++){auto r=clusters[i];double score=s.boxes.hasPrevious?norm(old-Point2f(r.x+r.width*.5f,r.y+r.height*.5f)):r.area();if((s.boxes.hasPrevious&&score<best)||(!s.boxes.hasPrevious&&score>best)){best=score;selected=i;}}
+        auto r=clusters[selected];r={(r.x-t[1])/t[0],(r.y-t[3])/t[2],r.width/t[0],r.height/t[2]};crop=square(s.boxes.smooth(r),.2f);
+    }else{
+        float x0=INFINITY,y0=INFINITY,x1=-INFINITY,y1=-INFINITY;
+        for(auto p:s.previous){x0=std::min(x0,p.x);y0=std::min(y0,p.y);x1=std::max(x1,p.x);y1=std::max(y1,p.y);}
+        float height=(y1-y0)*1.2f;crop=square(Rect2f(x0,std::max(y1-height,0.f),x1-x0,height),.3f);
+    }
+    if(crop.width<2||crop.width>8192){s.tracking=false;bypass(@"invalid_face_box");return;}
+    cv::Rect roi=crop&cv::Rect(0,0,frame.cols,frame.rows);if(roi.empty()){s.tracking=false;bypass(@"face_outside_frame");return;}
+    Mat face=Mat::zeros(crop.size(),CV_8UC3);frame(roi).copyTo(face(cv::Rect(roi.x-crop.x,roi.y-crop.y,roi.width,roi.height)));
+    auto input=letterbox(face,160,160);Mat fp,gray;input.image.convertTo(fp,CV_32F);cvtColor(fp,gray,COLOR_BGR2GRAY);
+    vector<float>feed(gray.ptr<float>(),gray.ptr<float>()+gray.total()),kpts(136),confidence(68);
+    [self infer:@"landmarks" inputs:{{"input",&feed}} outputs:{{"kpts",&kpts},{"confidence",&confidence}}];
+    Points points;auto t=input.transform;double confidenceMean=0;
+    for(int i=0;i<68;i++){points[i]={(kpts[i]-t[1])/t[0]+crop.x,(kpts[i+68]-t[3])/t[2]+crop.y};confidenceMean+=confidence[i];}
+    confidenceMean=float(confidenceMean/68);s.filter.filter(points);s.tracking=confidenceMean>=.15f;if(s.tracking)s.previous=points;
+    if(confidenceMean<=.15f){bypass(@"landmark_confidence");return;}
+    m.faceFound=YES;
+    Geometry g;
+    try{g=geometry(points,frame.cols,frame.rows);}catch(const std::exception&){s.tracking=false;s.filter=OneEuro();s.boxes=BoxState();m.faceFound=NO;bypass(@"invalid_face_geometry");return;}
+    m.hasHead=YES;m.headPitch=g.head[0];m.headYaw=g.head[1];
+    double eyeMean=0;float eyeMin=INFINITY;for(int i:eyeIndices){eyeMean+=confidence[i];eyeMin=std::min(eyeMin,confidence[i]);}
+    bool visible=eyeMin>=.1f&&float(eyeMean/8)>=.2f&&std::abs(g.head[0])<=float(30*CV_PI/180)&&std::abs(g.head[1])<float(35*CV_PI/180)&&g.depth<1500;
+    if(visible==s.visible)s.visibilityCount=std::min(s.visibilityCount+1,5);else if(s.visibilityCount<1){s.visible=visible;s.visibilityCount=5;}else s.visibilityCount--;
+    float minY=INFINITY;for(auto p:points)minY=std::min(minY,p.y);
+    if(!s.visible||int(minY)<0){bypass(@"eyes_or_head_out_of_range");return;}
+    Mat patch=warpPatch(frame,g.homography);auto rgb=nchw(patch,true);vector<float>embeddings(1344),labels(12);
+    [self infer:@"encoder" inputs:{{"input_image",&rgb}} outputs:{{"embeddings_flat",&embeddings},{"pseudo_labels_flat",&labels}}];
+    // Only the blink flag is wanted from the controls; the angles are the encoder's own, before any blending.
+    try{s.features.target(labels,points,g.head);}catch(const std::exception&e){bypass(@(e.what()));return;}
+    m.eyePitch=labels[10];m.eyeYaw=labels[11];m.blink=s.features.blink;
+    m.status=@"measured";
+}
+- (nullable LGGazeMeasurement *)measureGazeForPixelBuffer:(CVPixelBufferRef)input error:(NSError**)error {
+    if(CVPixelBufferGetPixelFormatType(input)!=kCVPixelFormatType_32BGRA){
+        if(error)*error=[NSError errorWithDomain:@"LockedGaze" code:1 userInfo:@{NSLocalizedDescriptionKey:@"Expected a BGRA pixel buffer"}];return nil;
+    }
+    CVPixelBufferLockBaseAddress(input,kCVPixelBufferLock_ReadOnly);
+    LGGazeMeasurement *result=[[LGGazeMeasurement alloc] init];BOOL success=YES;
+    try{
+        Mat bgra(int(CVPixelBufferGetHeight(input)),int(CVPixelBufferGetWidth(input)),CV_8UC4,CVPixelBufferGetBaseAddress(input),CVPixelBufferGetBytesPerRow(input));
+        if(std::min(bgra.rows,bgra.cols)<16||std::max(bgra.rows,bgra.cols)>4096)throw std::runtime_error("unsupported_frame_dimensions");
+        Mat bgr;cvtColor(bgra,bgr,COLOR_BGRA2BGR);[self measureFrame:bgr into:result];
+    }catch(const std::exception&e){
+        success=NO;
+        if(error)*error=[NSError errorWithDomain:@"LockedGaze" code:2 userInfo:@{NSLocalizedDescriptionKey:@(e.what())}];
+    }
+    CVPixelBufferUnlockBaseAddress(input,kCVPixelBufferLock_ReadOnly);return success?result:nil;
 }
 @end

@@ -28,6 +28,7 @@ nonisolated extension RecordingExportSettings: Codable {
         case captionAppearance
         case captionPlacement
         case captionSize
+        case logo
     }
 
     init(from decoder: Decoder) throws {
@@ -58,6 +59,7 @@ nonisolated extension RecordingExportSettings: Codable {
         captionAppearance = value(String.self, .captionAppearance).flatMap(CaptionAppearance.init(rawValue:)) ?? .standard
         captionPlacement = value(String.self, .captionPlacement).flatMap(CaptionPlacement.init(rawValue:)) ?? .lower
         captionSize = value(String.self, .captionSize).flatMap(CaptionSize.init(rawValue:)) ?? .medium
+        logo = value(LogoChoice.self, .logo)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -77,6 +79,8 @@ nonisolated extension RecordingExportSettings: Codable {
         try container.encode(captionAppearance.rawValue, forKey: .captionAppearance)
         try container.encode(captionPlacement.rawValue, forKey: .captionPlacement)
         try container.encode(captionSize.rawValue, forKey: .captionSize)
+        // Only when there is one, so that an export without a logo is recorded as before.
+        try container.encodeIfPresent(logo, forKey: .logo)
     }
 }
 
@@ -92,6 +96,12 @@ nonisolated struct RecordingExportRecord: Codable, Equatable, Identifiable, Send
     var removals: [RecordingEditRemoval] = []
     /// The order the cuts played in, nil for the order of the recording.
     var order: [UUID]?
+    /// Pictures that were over the video. Empty is not written.
+    var images: [RecordingTimedImage] = []
+    /// Cutaways that were over the picture. Empty is not written.
+    var cutaways: [RecordingCutaway] = []
+    /// Clips that were played in sequence. Empty is not written.
+    var clips: [RecordingSequenceClip] = []
     var appBuild: String
     /// Whether a named copy was saved, in the take's folder or elsewhere.
     var madeNamedCopy = false
@@ -105,6 +115,9 @@ nonisolated struct RecordingExportRecord: Codable, Equatable, Identifiable, Send
         cuts: [RecordingEditCut],
         removals: [RecordingEditRemoval] = [],
         order: [UUID]? = nil,
+        images: [RecordingTimedImage] = [],
+        cutaways: [RecordingCutaway] = [],
+        clips: [RecordingSequenceClip] = [],
         appBuild: String
     ) {
         self.date = date
@@ -113,11 +126,14 @@ nonisolated struct RecordingExportRecord: Codable, Equatable, Identifiable, Send
         self.cuts = cuts
         self.removals = removals
         self.order = order
+        self.images = images
+        self.cutaways = cutaways
+        self.clips = clips
         self.appBuild = appBuild
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, date, outputFileName, settings, cuts, removals, order, appBuild, madeNamedCopy, copyFileNames
+        case id, date, outputFileName, settings, cuts, removals, order, images, cutaways, clips, appBuild, madeNamedCopy, copyFileNames
     }
 
     init(from decoder: Decoder) throws {
@@ -133,16 +149,39 @@ nonisolated struct RecordingExportRecord: Codable, Equatable, Identifiable, Send
         cuts = value([RecordingEditCut].self, .cuts) ?? []
         removals = value([RecordingEditRemoval].self, .removals) ?? []
         order = value([UUID].self, .order)
+        images = value(LossyList<RecordingTimedImage>.self, .images)?.items ?? []
+        cutaways = value(LossyList<RecordingCutaway>.self, .cutaways)?.items ?? []
+        clips = value(LossyList<RecordingSequenceClip>.self, .clips)?.items ?? []
         appBuild = value(String.self, .appBuild) ?? ""
         madeNamedCopy = value(Bool.self, .madeNamedCopy) ?? false
         copyFileNames = value([String].self, .copyFileNames) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(date, forKey: .date)
+        try container.encodeIfPresent(outputFileName, forKey: .outputFileName)
+        try container.encode(settings, forKey: .settings)
+        try container.encode(cuts, forKey: .cuts)
+        try container.encode(removals, forKey: .removals)
+        try container.encodeIfPresent(order, forKey: .order)
+        // Only when there are some, so that an export without is recorded as before.
+        if !images.isEmpty { try container.encode(images, forKey: .images) }
+        if !cutaways.isEmpty { try container.encode(cutaways, forKey: .cutaways) }
+        if !clips.isEmpty { try container.encode(clips, forKey: .clips) }
+        try container.encode(appBuild, forKey: .appBuild)
+        try container.encode(madeNamedCopy, forKey: .madeNamedCopy)
+        try container.encode(copyFileNames, forKey: .copyFileNames)
     }
 }
 
 nonisolated extension RecordingExportRecord {
     /// The edit that was exported, nil if its cuts could not be read.
     var decision: RecordingEditDecision? {
-        cuts.isEmpty ? nil : RecordingEditDecision(cuts: cuts, removals: removals, order: order)
+        cuts.isEmpty ? nil : RecordingEditDecision(
+            cuts: cuts, removals: removals, order: order, images: images, cutaways: cutaways, clips: clips
+        )
     }
 }
 

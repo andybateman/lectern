@@ -147,6 +147,9 @@ nonisolated struct RecordingExportSettings: Equatable, Sendable {
     var aspectRatio = RecordingExportAspectRatio.original
     /// Nil is off.
     var lowerThird: LowerThirdConfiguration? = nil
+    /// The logo for the whole video, nil for none. Unlike the name caption it
+    /// is remembered, and a re-export repeats it.
+    var logo: LogoChoice?
     var thumbnail = RecordingExportThumbnail.none
 
     static let `default` = RecordingExportSettings(
@@ -243,6 +246,9 @@ nonisolated struct RecordingPostProcessingResult: Sendable {
     var namedCopyURL: URL? = nil
     /// What the user should be told about captions or the named copy.
     var notes: [String] = []
+    /// Why nothing was exported, when a clip in the edit could not be played.
+    /// Nothing was written or moved: the take and its files are as they were.
+    var refusal: String?
 }
 
 nonisolated enum RecordingPostProcessingEvent: Sendable {
