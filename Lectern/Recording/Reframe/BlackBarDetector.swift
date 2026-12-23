@@ -156,8 +156,13 @@ nonisolated enum BlackBarDetector {
     /// where a fade or a title may be.
     static func sampleTimes(duration: Double, count: Int = frameCount) -> [Double] {
         guard duration.isFinite, duration > 0, count > 0 else { return [] }
-        return (0..<count).map { index in
-            duration * (0.04 + 0.92 * (Double(index) + 0.5) / Double(count))
+        // Written in steps, in the same order as the single expression it was,
+        // so that older and newer Swift compilers both type-check it quickly.
+        let total = Double(count)
+        return (0..<count).map { (index: Int) -> Double in
+            let scaled = 0.92 * (Double(index) + 0.5)
+            let fraction = 0.04 + scaled / total
+            return duration * fraction
         }
     }
 

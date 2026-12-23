@@ -153,10 +153,18 @@ func testCaptionAppearanceDrawing() throws {
         Int(image.data[(y * image.width + x) * 4 + 3])
     }
     func coralCount(_ image: Pixels) -> Int {
-        stride(from: 0, to: image.data.count, by: 4).filter {
-            abs(Int(image.data[$0]) - 234) < 40 && abs(Int(image.data[$0 + 1]) - 104) < 40 && abs(Int(image.data[$0 + 2]) - 82) < 40
-                && image.data[$0 + 3] > 200
-        }.count
+        // The same test as one long expression, in steps: Xcode 26.6 gives up
+        // type-checking the long form.
+        let data = image.data
+        var count = 0
+        for index in stride(from: 0, to: data.count, by: 4) {
+            let red = Int(data[index])
+            let green = Int(data[index + 1])
+            let blue = Int(data[index + 2])
+            let nearCoral = abs(red - 234) < 40 && abs(green - 104) < 40 && abs(blue - 82) < 40
+            if nearCoral, data[index + 3] > 200 { count += 1 }
+        }
+        return count
     }
     func yellowCount(_ image: Pixels) -> Int {
         stride(from: 0, to: image.data.count, by: 4).filter {

@@ -1,0 +1,2 @@
+1	Lectern/Recording/Core/Recording/CameraOnlyMovieWriter.swift: add '@preconcurrency' to suppress 'Sendable'-related warnings from module 'AVFAudio'
+1	Lectern/Recording/Core/Recording/CameraOnlyMovieWriter.swift: capture of 'input' with non-Sendable type 'AVAudioPCMBuffer' in a '@Sendable' closure

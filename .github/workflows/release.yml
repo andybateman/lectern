@@ -25,12 +25,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  XCODE_APP: /Applications/Xcode_27.2.app
+  XCODE_APP: /Applications/Xcode_26.6.app
 
 jobs:
   build:
     name: Build the unsigned app
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 120
     permissions:
       contents: read      # check out the code
@@ -64,8 +64,10 @@ jobs:
 
       - name: Make sure no personal files are present
         run: |
-          shopt -s nullglob
-          found=(Personal.local.xcconfig Lectern/Personal/*.local.swift)
+          found=()
+          for f in Personal.local.xcconfig Lectern/Personal/*.local.swift; do
+            if [[ -e "$f" ]]; then found+=("$f"); fi
+          done
           if ((${#found[@]})); then echo "::error::personal files present: ${found[*]}"; exit 1; fi
 
       - name: Select Xcode

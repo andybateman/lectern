@@ -20,9 +20,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The Xcode the baselines in scripts/baselines/ were recorded with. A runner
-  # image without it fails the "Select Xcode" step, which says so.
-  XCODE_APP: /Applications/Xcode_27.2.app
+  # A free Apple silicon runner image and the Xcode on it. The baselines in
+  # scripts/baselines/ were recorded with Xcode 27.2, so warning counts may differ
+  # here. A runner image without this Xcode fails the "Select Xcode" step.
+  XCODE_APP: /Applications/Xcode_26.6.app
   # The SwiftLint the baselines were recorded with, and the SHA-256 of
   # portable_swiftlint.zip in its GitHub release.
   SWIFTLINT_VERSION: "0.65.1"
@@ -34,7 +35,7 @@ jobs:
   # SHA-256 of every file, so a bad cache or download stops here.
   dependencies:
     name: Vendor files and OpenCV
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - name: Check out
@@ -70,7 +71,7 @@ jobs:
   check:
     name: scripts/check.sh
     needs: dependencies
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - name: Check out
@@ -118,14 +119,44 @@ jobs:
           cmake --version | head -1
 
       - name: Check
-        run: scripts/check.sh
+        env:
+          # Keeps the check's logs in a known place so the next step can upload them.
+          TMPDIR: ${{ runner.temp }}/check-logs
+        run: |
+          mkdir -p "$TMPDIR"
+          scripts/check.sh
+
+      - name: Find which core test stops (only when the check failed)
+        if: failure()
+        run: |
+          # The core test program loses its buffered output if it crashes. Run it
+          # again on a pseudo-terminal so each line is written at once, and show
+          # how it ended.
+          bin="$(ls "$RUNNER_TEMP"/check-logs/lectern-recording-core-tests-* 2>/dev/null | head -1)"
+          [[ -n "$bin" ]] || { echo "no test program found"; exit 0; }
+          set +e
+          script -q "$RUNNER_TEMP/core-again.log" "$bin" > /dev/null 2>&1
+          echo "exit status $?"
+          tail -n 15 "$RUNNER_TEMP/core-again.log" | cut -c1-300
+          cp "$RUNNER_TEMP/core-again.log" "$RUNNER_TEMP/check-logs/"
+
+      - name: Keep the check logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-logs
+          path: |
+            ${{ runner.temp }}/check-logs/lectern-check.*/*
+            ${{ runner.temp }}/check-logs/core-again.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # A Release build for Apple silicon, as the README describes, with none of the
   # personal name caption files. The app is only built, not kept.
   build:
     name: Release build
     needs: dependencies
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - name: Check out
@@ -157,8 +188,10 @@ jobs:
 
       - name: Make sure no personal files are present
         run: |
-          shopt -s nullglob
-          found=(Personal.local.xcconfig Lectern/Personal/*.local.swift)
+          found=()
+          for f in Personal.local.xcconfig Lectern/Personal/*.local.swift; do
+            if [[ -e "$f" ]]; then found+=("$f"); fi
+          done
           if ((${#found[@]})); then echo "::error::personal files present: ${found[*]}"; exit 1; fi
 
       - name: Build
@@ -175,3 +208,16 @@ jobs:
           lipo -archs "$app/Contents/MacOS/Lectern"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"
           codesign --verify --deep --verbose=2 "$app"
+          echo "== Contents/Resources"
+          ls -la "$app/Contents/Resources"
+          echo "== licence and notice files anywhere in the app"
+          find "$app/Contents" \( -iname '*licen*' -o -iname '*notice*' -o -iname '*OFL*' -o -iname 'COPYING*' \) | sed "s|$app/||"
+          mkdir -p "$RUNNER_TEMP/inspect"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/inspect/Lectern-ci-build.zip"
+
+      - name: Keep the app for inspection
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lectern-ci-build
+          path: ${{ runner.temp }}/inspect/Lectern-ci-build.zip
+          retention-days: 2
