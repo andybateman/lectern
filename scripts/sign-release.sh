@@ -193,8 +193,20 @@ codesign -d --entitlements - --xml "$APP" > "$WORK/entitlements.app.raw" 2>/dev/
 awk '/<\?xml/ {p=1} p' "$WORK/entitlements.app.raw" > "$WORK/entitlements.app.plist"
 plutil -convert xml1 -o "$WORK/e1.xml" "$WORK/entitlements.repo.plist"
 plutil -convert xml1 -o "$WORK/e2.xml" "$WORK/entitlements.app.plist" || die "could not read the entitlements from the app"
-cmp -s "$WORK/e1.xml" "$WORK/e2.xml" || die "the app's entitlements differ from Lectern/Lectern.entitlements at $EXPECT_COMMIT"
-echo "entitlements match"
+# The Release configuration does not use Lectern.entitlements (only Debug does), so the unsigned
+# app carries Xcode's own two ad hoc entitlements. Allow only those, then sign with the file from
+# the commit, which replaces them. The signed app is compared with that file after signing (step 6).
+keys_of() { plutil -p "$1" | grep -oE '"[^"]+" =>' | tr -d '" =>' | sort; }
+unexpected="$(keys_of "$WORK/e2.xml" | grep -vxE 'com\.apple\.security\.files\.user-selected\.read-write|com\.apple\.security\.get-task-allow' || true)"
+[[ -z "$unexpected" ]] || die "the unsigned app carries entitlements nobody expected: $(tr '\n' ' ' <<<"$unexpected")"
+plutil -lint "$WORK/entitlements.repo.plist" >/dev/null || die "Lectern.entitlements at $EXPECT_COMMIT is not a valid plist"
+repo_keys="$(keys_of "$WORK/e1.xml")"
+grep -qx 'com.apple.security.get-task-allow' <<<"$repo_keys" && die "Lectern.entitlements carries get-task-allow, which Apple's notary rejects"
+repo_dump="$(plutil -p "$WORK/e1.xml")"
+for key in com.apple.security.device.camera com.apple.security.device.audio-input; do
+  grep -qF "\"$key\" => true" <<<"$repo_dump" || die "Lectern.entitlements at $EXPECT_COMMIT does not grant $key, so the hardened runtime would block it"
+done
+echo "unsigned app carries only Xcode's ad hoc entitlements; will sign with Lectern.entitlements from $EXPECT_COMMIT"
 
 if ((VERIFY_ONLY)); then
   say "Verified only: nothing signed, notarised or uploaded"
@@ -225,6 +237,10 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 details="$(codesign -dv --verbose=4 "$APP" 2>&1)"
 grep -q 'flags=.*runtime' <<<"$details" || die "the hardened runtime flag is missing"
 grep -q '^Timestamp=' <<<"$details" || die "no secure timestamp"
+codesign -d --entitlements - --xml "$APP" 2>/dev/null | awk '/<\?xml/ {p=1} p' > "$WORK/entitlements.signed.plist"
+plutil -convert xml1 -o "$WORK/e3.xml" "$WORK/entitlements.signed.plist" || die "could not read the entitlements from the signed app"
+cmp -s "$WORK/e1.xml" "$WORK/e3.xml" || die "the signed app's entitlements differ from Lectern/Lectern.entitlements at $EXPECT_COMMIT"
+echo "signed entitlements match the repository file"
 if [[ -n "$TEAM_ID" ]]; then
   grep -q "^TeamIdentifier=$TEAM_ID\$" <<<"$details" || die "the team identifier is not the one given"
 fi

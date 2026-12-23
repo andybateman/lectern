@@ -16,6 +16,8 @@ Write your script, read it from a prompter that keeps up with you, and record th
 
 Everything happens on your Mac. There is no account, nothing to upload, and nothing to subscribe to.
 
+**[Download Lectern for Mac](https://github.com/andybateman/lectern/releases/latest)** (Apple silicon, macOS 14.1 or later)
+
 Lectern can also tell you how the take went. A coaching card reads your pace, pauses, ums, lines of the script, pitch, how your sentences end, loudness and eye contact, and gives you one thing to try. **Practice** gives you the same card for a run through the page without keeping a take.
 
 > **New and still being tested.** Everything added in builds 0.35 to 0.44 (logo, pictures, cutaways, clips in sequence, the coaching card, Practice, the eye contact share, the After recording choices, Export straight away and the smoother prompter) is new, and none of it has yet been confirmed on a real recording. Expect rough edges, and treat the coaching numbers as first guesses.
@@ -160,7 +162,13 @@ Your recordings, scripts, captions, practice runs and coaching numbers stay on y
 
 ## Install
 
-Lectern is built from source: there is no ready-made download on GitHub. You need Xcode and CMake, and the steps are in the [main README](../README.md#build). [HOWITWORKS.md](../HOWITWORKS.md) goes through the features and settings in more detail.
+1. Download `Lectern-0.44.zip` from the [latest release](https://github.com/andybateman/lectern/releases/latest) and open it.
+2. Drag Lectern to your Applications folder and open it. macOS asks once whether to open an app from the internet.
+3. For captions from the larger English model, transcript editing, coaching and Practice, download the speech model once from **Settings > Captions** (661 MB).
+
+The app is signed and notarised by Apple. Each release has a `.sha256` file if you want to check the download: put both files in one folder and run `shasum -a 256 -c Lectern-0.44.zip.sha256`.
+
+You can also build Lectern from source with Xcode and CMake. The steps are in the [main README](../README.md#build), and [HOWITWORKS.md](../HOWITWORKS.md) goes through the features and settings in more detail.
 
 ## Licence and credits
 
